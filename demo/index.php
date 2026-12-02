@@ -81,8 +81,16 @@ $presets = [
         'path'    => $presetDir . '/demo_penerimaan_produk_baru.sql',
         'tags'    => ['Mixagrip MXG-26A01 (Ecer 0)', 'Oximeter OXM-LK87-01..03', 'Siap Cetak & Scan']
     ],
+    'semhas_asli' => [
+        'title'   => '7. Preset Data Demo Semhas (Cadangan Semhas)',
+        'badge'   => 'BACKUP SEMHAS',
+        'color'   => 'slate',
+        'desc'    => 'Salinan penuh database demo Seminar Hasil (db_inventory (semhas).sql) yang sudah diselaraskan skemanya (32 kolom tabel penjualan) agar aman dijalankan kapan saja pada aplikasi versi revisi sebagai cadangan jaga-jaga.',
+        'path'    => $presetDir . '/demo_semhas_asli.sql',
+        'tags'    => ['Data Asli Semhas', 'Skema 32 Kolom Aman', 'Cadangan Jaga-Jaga']
+    ],
     'revisi_semhas' => [
-        'title'   => '7. Preset Revisi Semhas (Demo 24 Jam, Pengingat & Refund)',
+        'title'   => '8. Preset Revisi Semhas (Demo 24 Jam, Pengingat & Refund)',
         'badge'   => 'SIDANG TERTUTUP',
         'color'   => 'violet',
         'desc'    => 'Mempertahankan seluruh data demo saat ini PLUS 5 pesanan demo berbatas waktu otomatis (selalu segar sesuai jam saat ini): lewat 24 jam (Batal Terkunci & merah Lewat 24j), mendekati 24 jam (Sisa 2j 30m amber), masih bisa batal (Sisa 22j), pengajuan batal + rekening BCA siap disetujui Admin, dan batal Menunggu Transfer Refund siap diklik selesai!',
@@ -361,6 +369,7 @@ layoutHeader('Panel Demo & Snapshot Database', 'Utilitas cepat mengganti preset 
                     'indigo'  => 'bg-indigo-50 text-indigo-700 border-indigo-200',
                     'rose'    => 'bg-rose-50 text-rose-700 border-rose-200',
                     'teal'    => 'bg-teal-50 text-teal-700 border-teal-200',
+                    'slate'   => 'bg-slate-100 text-slate-700 border-slate-300',
                     'violet'  => 'bg-violet-50 text-violet-700 border-violet-200',
                     default   => 'bg-blue-50 text-blue-700 border-blue-200',
                 };
@@ -370,6 +379,7 @@ layoutHeader('Panel Demo & Snapshot Database', 'Utilitas cepat mengganti preset 
                     'indigo'  => 'bg-indigo-600 hover:bg-indigo-700 text-white',
                     'rose'    => 'bg-rose-600 hover:bg-rose-700 text-white',
                     'teal'    => 'bg-teal-600 hover:bg-teal-700 text-white',
+                    'slate'   => 'bg-slate-700 hover:bg-slate-800 text-white',
                     'violet'  => 'bg-violet-600 hover:bg-violet-700 text-white',
                     default   => 'bg-[#0f2d5a] hover:bg-[#1a75d2] text-white',
                 };

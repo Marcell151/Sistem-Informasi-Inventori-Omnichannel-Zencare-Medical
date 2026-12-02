@@ -22,7 +22,7 @@ require_once __DIR__ . '/../config/config.php';
 require_once __DIR__ . '/../config/koneksi.php';
 
 $presetNum = (int) ($_POST['preset'] ?? 0);
-if ($presetNum < 1 || $presetNum > 7) {
+if ($presetNum < 1 || $presetNum > 8) {
     $raw = file_get_contents('php://input');
     $json = json_decode($raw, true);
     if (is_array($json) && isset($json['preset'])) {
@@ -43,12 +43,13 @@ $presetMap = [
     4 => ['key' => 'fefo_konversi',          'path' => $presetDir . '/demo_fefo_konversi.sql'],
     5 => ['key' => 'sudah_penerimaan',       'path' => $presetDir . '/demo_sudah_penerimaan.sql'],
     6 => ['key' => 'penerimaan_produk_baru', 'path' => $presetDir . '/demo_penerimaan_produk_baru.sql'],
-    7 => ['key' => 'revisi_semhas',          'path' => $presetDir . '/demo_revisi_semhas.sql'],
+    7 => ['key' => 'semhas_asli',            'path' => $presetDir . '/demo_semhas_asli.sql'],
+    8 => ['key' => 'revisi_semhas',          'path' => $presetDir . '/demo_revisi_semhas.sql'],
 ];
 
 if (!isset($presetMap[$presetNum])) {
     http_response_code(400);
-    echo json_encode(['ok' => false, 'error' => 'Preset tidak valid (1-7).']);
+    echo json_encode(['ok' => false, 'error' => 'Preset tidak valid (1-8).']);
     exit;
 }
 
@@ -133,7 +134,7 @@ if ($canFastSwap) {
         $pdo->exec('SET UNIQUE_CHECKS=1');
         $pdo->exec('SET FOREIGN_KEY_CHECKS=1');
 
-        if ($presetNum === 7) {
+        if ($presetNum === 8) {
             refreshDemoRevisiTimestamps($pdo);
         }
 
@@ -180,7 +181,7 @@ if ($ret !== 0) {
     exit;
 }
 
-if ($presetNum === 7) {
+if ($presetNum === 8) {
     refreshDemoRevisiTimestamps($pdo);
 }
 
