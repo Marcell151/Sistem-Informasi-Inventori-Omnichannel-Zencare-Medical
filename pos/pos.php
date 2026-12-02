@@ -3730,7 +3730,7 @@ foreach ($riwayatKasirHariIni as $rTrx) {
             });
         }
     </script>
-    <script src="/inventory_zencare/assets/js/demo-preset-shortcut.js?v=20261123"></script>
+    <script src="/inventory_zencare/assets/js/demo-preset-shortcut.js?v=20261202"></script>
 </body>
 
 </html>

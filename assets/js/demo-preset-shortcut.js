@@ -1,7 +1,7 @@
 /**
  * ZenCare Demo Preset Quick-Switch Shortcut (Discreet)
- * Shortcut: Ctrl + Alt + 1 .. Ctrl + Alt + 6
- * - Mengganti database ke preset demo 1..6 langsung tanpa membuka demo/index.php
+ * Shortcut: Ctrl + Alt + 1 .. Ctrl + Alt + 7
+ * - Mengganti database ke preset demo 1..7 langsung tanpa membuka demo/index.php
  * - Otomatis me-refresh halaman agar data langsung sinkron
  * - Menampilkan indikator centang kecil (tidak mencolok) di pojok kanan bawah setelah reload
  */
@@ -132,14 +132,14 @@
     window.addEventListener('keydown', function (e) {
         if (!e.ctrlKey || !e.altKey || e.shiftKey || e.metaKey) return;
         let num = 0;
-        if (e.code && /^Digit[1-6]$/.test(e.code)) {
+        if (e.code && /^Digit[1-7]$/.test(e.code)) {
             num = parseInt(e.code.slice(5), 10);
-        } else if (e.code && /^Numpad[1-6]$/.test(e.code)) {
+        } else if (e.code && /^Numpad[1-7]$/.test(e.code)) {
             num = parseInt(e.code.slice(6), 10);
-        } else if (e.key >= '1' && e.key <= '6') {
+        } else if (e.key >= '1' && e.key <= '7') {
             num = parseInt(e.key, 10);
         }
-        if (num >= 1 && num <= 6) {
+        if (num >= 1 && num <= 7) {
             e.preventDefault();
             e.stopPropagation();
             switchDemoPreset(num);

@@ -22,7 +22,7 @@ require_once __DIR__ . '/../config/config.php';
 require_once __DIR__ . '/../config/koneksi.php';
 
 $presetNum = (int) ($_POST['preset'] ?? 0);
-if ($presetNum < 1 || $presetNum > 6) {
+if ($presetNum < 1 || $presetNum > 7) {
     $raw = file_get_contents('php://input');
     $json = json_decode($raw, true);
     if (is_array($json) && isset($json['preset'])) {
@@ -43,12 +43,38 @@ $presetMap = [
     4 => ['key' => 'fefo_konversi',          'path' => $presetDir . '/demo_fefo_konversi.sql'],
     5 => ['key' => 'sudah_penerimaan',       'path' => $presetDir . '/demo_sudah_penerimaan.sql'],
     6 => ['key' => 'penerimaan_produk_baru', 'path' => $presetDir . '/demo_penerimaan_produk_baru.sql'],
+    7 => ['key' => 'revisi_semhas',          'path' => $presetDir . '/demo_revisi_semhas.sql'],
 ];
 
 if (!isset($presetMap[$presetNum])) {
     http_response_code(400);
-    echo json_encode(['ok' => false, 'error' => 'Preset tidak valid (1-6).']);
+    echo json_encode(['ok' => false, 'error' => 'Preset tidak valid (1-7).']);
     exit;
+}
+
+function refreshDemoRevisiTimestamps(PDO $pdo): void {
+    $updates = [
+        ['WEB-DEMO-24J-LEWAT',   30 * 3600, null, null],
+        ['WEB-DEMO-24J-DEKAT',   21 * 3600 + 30 * 60, null, null],
+        ['WEB-DEMO-24J-BARU',    2 * 3600, null, null],
+        ['WEB-DEMO-REQ-BATAL',   5 * 3600, 1 * 3600, null],
+        ['WEB-DEMO-REFUND-WAIT', 8 * 3600, 2 * 3600, 1 * 3600],
+    ];
+    $now = time();
+    $st = $pdo->prepare("
+        UPDATE penjualan
+        SET created_at = ?, paid_at = ?, updated_at = ?,
+            request_batal_waktu = COALESCE(?, request_batal_waktu),
+            waktu_batal = COALESCE(?, waktu_batal)
+        WHERE no_invoice = ?
+    ");
+    foreach ($updates as [$inv, $paidAgo, $reqAgo, $batalAgo]) {
+        $paidStr  = date('Y-m-d H:i:s', $now - $paidAgo);
+        $crStr    = date('Y-m-d H:i:s', $now - $paidAgo - 300);
+        $reqStr   = $reqAgo   !== null ? date('Y-m-d H:i:s', $now - $reqAgo)   : null;
+        $batalStr = $batalAgo !== null ? date('Y-m-d H:i:s', $now - $batalAgo) : null;
+        $st->execute([$crStr, $paidStr, $paidStr, $reqStr, $batalStr, $inv]);
+    }
 }
 
 $sqlFile = $presetMap[$presetNum]['path'];
@@ -107,6 +133,10 @@ if ($canFastSwap) {
         $pdo->exec('SET UNIQUE_CHECKS=1');
         $pdo->exec('SET FOREIGN_KEY_CHECKS=1');
 
+        if ($presetNum === 7) {
+            refreshDemoRevisiTimestamps($pdo);
+        }
+
         echo json_encode([
             'ok'     => true,
             'mode'   => 'fast_pdo',
@@ -148,6 +178,10 @@ if ($ret !== 0) {
     http_response_code(500);
     echo json_encode(['ok' => false, 'error' => implode("\n", $out)]);
     exit;
+}
+
+if ($presetNum === 7) {
+    refreshDemoRevisiTimestamps($pdo);
 }
 
 echo json_encode([

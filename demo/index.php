@@ -81,6 +81,14 @@ $presets = [
         'path'    => $presetDir . '/demo_penerimaan_produk_baru.sql',
         'tags'    => ['Mixagrip MXG-26A01 (Ecer 0)', 'Oximeter OXM-LK87-01..03', 'Siap Cetak & Scan']
     ],
+    'revisi_semhas' => [
+        'title'   => '7. Preset Revisi Semhas (Demo 24 Jam, Pengingat & Refund)',
+        'badge'   => 'SIDANG TERTUTUP',
+        'color'   => 'violet',
+        'desc'    => 'Mempertahankan seluruh data demo saat ini PLUS 5 pesanan demo berbatas waktu otomatis (selalu segar sesuai jam saat ini): lewat 24 jam (Batal Terkunci & merah Lewat 24j), mendekati 24 jam (Sisa 2j 30m amber), masih bisa batal (Sisa 22j), pengajuan batal + rekening BCA siap disetujui Admin, dan batal Menunggu Transfer Refund siap diklik selesai!',
+        'path'    => $presetDir . '/demo_revisi_semhas.sql',
+        'tags'    => ['Lewat 24j (Terkunci)', 'Sisa 2j 30m (Mendesak)', 'Sisa 22j (Bisa Batal)', 'Minta Batal & Refund']
+    ],
 ];
 
 function loadSnapshotMeta(string $metaFile): array {
@@ -141,6 +149,29 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             backupBeforeSwitch($dumpPath, $backupDir, $dbUser, $passArg, $dbName);
             [$ok, $log] = restoreSqlFile($mysqlPath, $dbUser, $passArg, $dbName, $presets[$key]['path']);
             if ($ok) {
+                if ($key === 'revisi_semhas') {
+                    $nowTs = time();
+                    $updDemo = $pdo->prepare("
+                        UPDATE penjualan
+                        SET created_at = ?, paid_at = ?, updated_at = ?,
+                            request_batal_waktu = COALESCE(?, request_batal_waktu),
+                            waktu_batal = COALESCE(?, waktu_batal)
+                        WHERE no_invoice = ?
+                    ");
+                    foreach ([
+                        ['WEB-DEMO-24J-LEWAT',   30 * 3600, null, null],
+                        ['WEB-DEMO-24J-DEKAT',   21 * 3600 + 30 * 60, null, null],
+                        ['WEB-DEMO-24J-BARU',    2 * 3600, null, null],
+                        ['WEB-DEMO-REQ-BATAL',   5 * 3600, 1 * 3600, null],
+                        ['WEB-DEMO-REFUND-WAIT', 8 * 3600, 2 * 3600, 1 * 3600],
+                    ] as [$inv, $paidAgo, $reqAgo, $batalAgo]) {
+                        $paidStr  = date('Y-m-d H:i:s', $nowTs - $paidAgo);
+                        $crStr    = date('Y-m-d H:i:s', $nowTs - $paidAgo - 300);
+                        $reqStr   = $reqAgo   !== null ? date('Y-m-d H:i:s', $nowTs - $reqAgo)   : null;
+                        $batalStr = $batalAgo !== null ? date('Y-m-d H:i:s', $nowTs - $batalAgo) : null;
+                        $updDemo->execute([$crStr, $paidStr, $paidStr, $reqStr, $batalStr, $inv]);
+                    }
+                }
                 cekSesiOpnameAktif($pdo, true);
                 header('Location: /inventory_zencare/demo/index.php?type=success&msg=' . urlencode("Database berhasil diganti ke: {$presets[$key]['title']}. Cadangan kondisi sebelumnya tersimpan di C:\\xampp\\backup_data."));
                 exit;
@@ -330,6 +361,7 @@ layoutHeader('Panel Demo & Snapshot Database', 'Utilitas cepat mengganti preset 
                     'indigo'  => 'bg-indigo-50 text-indigo-700 border-indigo-200',
                     'rose'    => 'bg-rose-50 text-rose-700 border-rose-200',
                     'teal'    => 'bg-teal-50 text-teal-700 border-teal-200',
+                    'violet'  => 'bg-violet-50 text-violet-700 border-violet-200',
                     default   => 'bg-blue-50 text-blue-700 border-blue-200',
                 };
                 $btnCls = match($p['color']) {
@@ -338,6 +370,7 @@ layoutHeader('Panel Demo & Snapshot Database', 'Utilitas cepat mengganti preset 
                     'indigo'  => 'bg-indigo-600 hover:bg-indigo-700 text-white',
                     'rose'    => 'bg-rose-600 hover:bg-rose-700 text-white',
                     'teal'    => 'bg-teal-600 hover:bg-teal-700 text-white',
+                    'violet'  => 'bg-violet-600 hover:bg-violet-700 text-white',
                     default   => 'bg-[#0f2d5a] hover:bg-[#1a75d2] text-white',
                 };
             ?>
