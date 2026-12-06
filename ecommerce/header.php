@@ -5,6 +5,8 @@ if (session_status() === PHP_SESSION_NONE) {
 }
 require_once __DIR__ . '/../config/config.php';
 require_once __DIR__ . '/../config/koneksi.php';
+require_once __DIR__ . '/../config/sla_helper.php';
+$storeHolidayBanner = zcGetHolidayInfo();
 
 // Initialize session variables if not exist
 if (!isset($_SESSION['cart'])) {
@@ -177,6 +179,14 @@ $currentScript = basename($_SERVER['PHP_SELF']);
 <!-- ============================================================ -->
 <!-- MAIN NAVBAR (Single-Row Pharmify Layout)                     -->
 <!-- ============================================================ -->
+<?php if (!empty($storeHolidayBanner) && !empty($storeHolidayBanner['is_active_or_upcoming'])): ?>
+<div class="bg-amber-50 border-b border-amber-200 text-amber-950 text-[11.5px] py-2 px-4 sm:px-8">
+    <div class="max-w-7xl mx-auto flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 text-center">
+        <span class="font-extrabold text-amber-900">Info Jadwal Operasional (<?= htmlspecialchars($storeHolidayBanner['label_range']) ?>):</span>
+        <span><?= htmlspecialchars($storeHolidayBanner['reason']) ?>. Pesanan tetap dapat dibuat dan akan segera diproses saat toko beroperasi kembali.</span>
+    </div>
+</div>
+<?php endif; ?>
 <header id="main-header" class="bg-white sticky top-0 z-40 border-b border-slate-100 transition-shadow duration-300">
     <div class="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8">
         <div class="flex items-center justify-between h-16 sm:h-20 gap-2 sm:gap-4">

@@ -43,6 +43,11 @@ $userId = $_SESSION['user_id'];
 $successMsg = '';
 $errorMsg   = '';
 
+// Jalankan pembatalan otomatis pesanan Diproses yang lewat batas maksimal 48 jam operasional (di luar Mode Libur)
+zcAutoCancelOverdueDiproses($pdo);
+$custSlaPolicy = zcLoadSlaPolicy();
+$custHoliday   = zcGetHolidayInfo($custSlaPolicy);
+
 // Handle Profile Update POST
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'update_profil') {
     $nama    = trim($_POST['nama_lengkap'] ?? '');
@@ -165,6 +170,48 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
         $successMsg = "Permohonan pembatalan pesanan $reqInvoice berhasil dikirim bersama rekening refund ($refundBank - $refundRekening a.n. $refundAtasNama). Menunggu konfirmasi peninjauan Admin.";
     } catch (Exception $e) {
         $errorMsg = "Gagal mengajukan pembatalan: " . $e->getMessage();
+    }
+} elseif ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'klaim_refund_auto') {
+    $reqInvoice     = trim($_POST['no_invoice'] ?? '');
+    $refundBank     = trim($_POST['refund_bank'] ?? '');
+    $refundBankLain = trim($_POST['refund_bank_lain'] ?? '');
+    $refundRekening = preg_replace('/[^0-9]/', '', (string) ($_POST['refund_rekening'] ?? ''));
+    $refundAtasNama = trim($_POST['refund_atas_nama'] ?? '');
+    $disclaimerOk   = ($_POST['refund_disclaimer_ok'] ?? '') === '1';
+
+    if ($refundBank === 'Lainnya') {
+        $refundBank = $refundBankLain;
+    }
+
+    try {
+        $stAuto = $pdo->prepare("SELECT id, status_pesanan, paid_at, dibatalkan_oleh, refund_rekening FROM penjualan WHERE no_invoice = ? AND id_user = ?");
+        $stAuto->execute([$reqInvoice, $userId]);
+        $ordAuto = $stAuto->fetch(PDO::FETCH_ASSOC);
+
+        if (!$ordAuto) throw new Exception("Pesanan tidak ditemukan.");
+        if ($ordAuto['status_pesanan'] !== 'Dibatalkan' || empty($ordAuto['paid_at'])) {
+            throw new Exception("Pesanan ini tidak memenuhi syarat pengisian rekening refund otomatis.");
+        }
+        if (!empty($ordAuto['refund_rekening'])) {
+            throw new Exception("Data rekening refund untuk pesanan ini sudah tercatat.");
+        }
+        if ($refundBank === '') throw new Exception("Nama Bank tujuan refund wajib diisi.");
+        if (strlen($refundRekening) < 5) throw new Exception("Nomor Rekening tujuan refund tidak valid (minimal 5 digit angka).");
+        if ($refundAtasNama === '') throw new Exception("Nama Pemilik Rekening (Atas Nama) wajib diisi.");
+        if (!$disclaimerOk) throw new Exception("Anda wajib menyetujui pernyataan tanggung jawab kebenaran nomor rekening refund.");
+
+        $pdo->prepare("
+            UPDATE penjualan
+            SET refund_bank = ?,
+                refund_rekening = ?,
+                refund_atas_nama = ?,
+                status_refund = 'Menunggu Transfer'
+            WHERE id = ?
+        ")->execute([$refundBank, $refundRekening, $refundAtasNama, $ordAuto['id']]);
+
+        $successMsg = "Data rekening refund untuk pesanan $reqInvoice ($refundBank - $refundRekening a.n. $refundAtasNama) berhasil disimpan. Admin akan segera memproses transfer pengembalian dana Anda.";
+    } catch (Exception $e) {
+        $errorMsg = "Gagal menyimpan data rekening refund: " . $e->getMessage();
     }
 } elseif ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'batal_request_cancel') {
     $reqInvoice = $_POST['no_invoice'] ?? '';
@@ -526,14 +573,16 @@ if (!empty($orderIds)) {
                             </div>
                             <?php endif; ?>
 
-                            <?php if ($status === 'Diproses' && empty($ord['request_batal'])): ?>
+                            <?php if ($status === 'Diproses' && empty($ord['request_batal'])):
+                                $slaCust = zcGetOrderSlaState($ord, $custSlaPolicy);
+                            ?>
                             <div class="mb-3 px-3 py-2 <?= $lewatBatasBatal ? 'bg-slate-50 border-slate-200 text-slate-600' : 'bg-[#eef6fb]/70 border-[#1a75d2]/25 text-[#0f2d5a]' ?> border text-[11px] flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
                                 <div class="flex items-center gap-2">
                                     <svg class="w-3.5 h-3.5 shrink-0 <?= $lewatBatasBatal ? 'text-slate-400' : 'text-[#1a75d2]' ?>" fill="none" stroke="currentColor" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
                                     <?php if ($lewatBatasBatal): ?>
                                         <span><strong>Batas pembatalan 1×24 jam telah berakhir</strong> (dibayar <?= date('d/m/Y H:i', $waktuPatokanBatal) ?> WIB). Pesanan sedang diproses untuk pengiriman.</span>
                                     <?php else: ?>
-                                        <span>Pesanan sedang disiapkan (Limit kirim <strong>1×24 jam</strong>). Batas ajukan batal: <strong><?= date('d/m/Y H:i', $batasBatalTs) ?> WIB</strong></span>
+                                        <span>Pesanan sedang disiapkan (Target proses <strong>1×24 jam</strong>). Batas ajukan batal: <strong><?= date('d/m/Y H:i', $batasBatalTs) ?> WIB</strong></span>
                                     <?php endif; ?>
                                 </div>
                                 <?php if (!$lewatBatasBatal): ?>
@@ -542,6 +591,19 @@ if (!empty($orderIds)) {
                                 </div>
                                 <?php endif; ?>
                             </div>
+                            <?php if (!empty($slaCust['is_extended'])): ?>
+                            <div class="mb-3 px-3 py-2 bg-slate-50 border border-slate-200 border-l-2 border-l-[#0f2d5a] text-slate-700 text-[11px] leading-relaxed">
+                                <span class="font-bold text-[#0f2d5a]">Info Perpanjangan Pengemasan (+24 Jam):</span>
+                                <?= htmlspecialchars($slaCust['extension']['alasan']) ?>.
+                                <span class="text-slate-500">Estimasi maksimal diproses hingga <?= date('d/m/Y H:i', $slaCust['deadline_48_ts']) ?> WIB (otomatis dibatalkan sistem jika melewati batas akhir).</span>
+                            </div>
+                            <?php endif; ?>
+                            <?php if (!empty($custHoliday['is_now_in_holiday'])): ?>
+                            <div class="mb-3 px-3 py-2 bg-slate-50 border border-slate-200 border-l-2 border-l-amber-500 text-slate-700 text-[11px] leading-relaxed">
+                                <span class="font-bold text-slate-900">Info Libur Toko (<?= htmlspecialchars($custHoliday['label_range']) ?>):</span>
+                                <?= htmlspecialchars($custHoliday['reason']) ?>. Timer proses dijeda sementara hingga toko buka kembali.
+                            </div>
+                            <?php endif; ?>
                             <?php endif; ?>
 
                             <?php if ($status === 'Diproses' && !empty($ord['request_batal'])): ?>
@@ -590,6 +652,16 @@ if (!empty($orderIds)) {
                                                     Menunggu Transfer Refund Admin
                                                 </span>
                                             <?php endif; ?>
+                                        </div>
+                                    <?php elseif (!empty($ord['paid_at']) && stripos((string)($ord['dibatalkan_oleh'] ?? ''), 'Sistem (Batas Proses') !== false): ?>
+                                        <div class="mt-2 p-2.5 bg-white border border-amber-300 text-slate-700 text-[11px] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                            <div>
+                                                <span class="font-bold text-amber-900">Pengembalian Dana (Refund) Tersedia:</span>
+                                                Pesanan sudah dibayar lunas (<strong>Rp <?= number_format((float)$ord['total_harga'], 0, ',', '.') ?></strong>) dan dibatalkan otomatis karena melewati batas proses toko. Silakan lengkapi rekening tujuan transfer.
+                                            </div>
+                                            <button type="button" onclick="bukaModalKlaimRefundAuto('<?= htmlspecialchars($ord['no_invoice'], ENT_QUOTES) ?>', <?= (float)$ord['total_harga'] ?>)" class="px-3 py-1.5 bg-[#0f2d5a] hover:bg-[#1a75d2] text-white text-[10px] font-extrabold uppercase tracking-wider transition shrink-0 self-start sm:self-center cursor-pointer">
+                                                Isi Rekening Refund
+                                            </button>
                                         </div>
                                     <?php endif; ?>
                                 </div>
@@ -982,7 +1054,104 @@ if (!empty($orderIds)) {
             else box.classList.add('hidden');
         }
     }
+
+    function bukaModalKlaimRefundAuto(invoice, totalBayar) {
+        const nominalFmt = 'Rp ' + Number(totalBayar || 0).toLocaleString('id-ID');
+        Swal.fire({
+            title: 'Isi Rekening Refund #' + invoice,
+            width: 540,
+            html: `
+                <div class="text-left text-xs text-slate-700 max-h-[68vh] overflow-y-auto pr-1 space-y-3">
+                    <p class="text-slate-600">Pesanan Anda senilai <strong class="text-[#0f2d5a]">${nominalFmt}</strong> dibatalkan otomatis oleh sistem karena melewati batas proses toko (48 jam). Silakan masukkan data rekening tujuan transfer pengembalian dana:</p>
+                    <div class="p-3 bg-slate-50 border border-slate-200 space-y-2.5">
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <div>
+                                <label class="block text-[10.5px] font-bold text-slate-600 mb-1">Nama Bank *</label>
+                                <select id="auto_refund_bank" onchange="document.getElementById('auto_bank_lain_box').classList.toggle('hidden', this.value !== 'Lainnya')" class="w-full text-xs border border-slate-300 bg-white px-2.5 py-2 focus:outline-none focus:border-[#0f2d5a]">
+                                    <option value="">-- Pilih Bank --</option>
+                                    <option value="BCA">BCA</option>
+                                    <option value="BRI">BRI</option>
+                                    <option value="BNI">BNI</option>
+                                    <option value="Mandiri">Bank Mandiri</option>
+                                    <option value="BSI">BSI (Bank Syariah Indonesia)</option>
+                                    <option value="CIMB Niaga">CIMB Niaga</option>
+                                    <option value="Bank Jatim">Bank Jatim</option>
+                                    <option value="SeaBank">SeaBank</option>
+                                    <option value="Lainnya">Bank Lainnya...</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label class="block text-[10.5px] font-bold text-slate-600 mb-1">Nomor Rekening *</label>
+                                <input type="text" id="auto_refund_rekening" inputmode="numeric" placeholder="Contoh: 1234567890" oninput="this.value=this.value.replace(/[^0-9]/g,'')" class="w-full text-xs font-mono border border-slate-300 bg-white px-2.5 py-2 focus:outline-none focus:border-[#0f2d5a]">
+                            </div>
+                        </div>
+                        <div id="auto_bank_lain_box" class="hidden">
+                            <label class="block text-[10.5px] font-bold text-slate-600 mb-1">Tuliskan Nama Bank Lainnya *</label>
+                            <input type="text" id="auto_refund_bank_lain" placeholder="Contoh: Bank Danamon / Permata" class="w-full text-xs border border-slate-300 bg-white px-2.5 py-2 focus:outline-none focus:border-[#0f2d5a]">
+                        </div>
+                        <div>
+                            <label class="block text-[10.5px] font-bold text-slate-600 mb-1">Nama Pemilik Rekening (Atas Nama) *</label>
+                            <input type="text" id="auto_refund_atas_nama" value="" placeholder="Nama sesuai buku tabungan" class="w-full text-xs border border-slate-300 bg-white px-2.5 py-2 focus:outline-none focus:border-[#0f2d5a]">
+                        </div>
+                    </div>
+                    <div class="p-3 bg-rose-50 border border-rose-300 text-rose-900 text-[11px] leading-relaxed">
+                        <p class="font-extrabold text-rose-800 mb-1">&#9888; Peringatan Tanggung Jawab Pengembalian Dana (Refund):</p>
+                        <p class="mb-2">Sistem ZenCare Medical <strong>tidak menyediakan fitur saldo/deposit wallet</strong>. Pengembalian dana akan ditransfer langsung oleh Admin ke nomor rekening di atas. <strong>Apabila pelanggan salah mengisi nama bank atau nomor rekening sehingga terjadi salah transfer, hal tersebut sepenuhnya menjadi tanggung jawab pelanggan (bukan tanggung jawab Admin/ZenCare Medical).</strong></p>
+                        <label class="flex items-start gap-2 cursor-pointer font-semibold text-rose-950 select-none">
+                            <input type="checkbox" id="auto_refund_disclaimer" class="mt-0.5 accent-rose-700">
+                            <span>Saya telah memeriksa kebenaran nomor rekening di atas dan menyetujui bahwa kesalahan input rekening sepenuhnya menjadi tanggung jawab saya.</span>
+                        </label>
+                    </div>
+                </div>
+            `,
+            showCancelButton: true,
+            confirmButtonColor: '#0f2d5a',
+            cancelButtonColor: '#64748b',
+            confirmButtonText: 'Kirim Rekening Refund',
+            cancelButtonText: 'Kembali',
+            customClass: {
+                popup: 'rounded-none border border-slate-200',
+                confirmButton: 'rounded-none font-bold text-xs px-4 py-2.5 uppercase tracking-wider',
+                cancelButton: 'rounded-none font-bold text-xs px-4 py-2.5 uppercase tracking-wider'
+            },
+            preConfirm: () => {
+                const bank = (document.getElementById('auto_refund_bank')?.value || '').trim();
+                const bankLain = (document.getElementById('auto_refund_bank_lain')?.value || '').trim();
+                const rekening = (document.getElementById('auto_refund_rekening')?.value || '').replace(/[^0-9]/g, '');
+                const atasNama = (document.getElementById('auto_refund_atas_nama')?.value || '').trim();
+                const disclaimer = document.getElementById('auto_refund_disclaimer')?.checked;
+
+                if (!bank) { Swal.showValidationMessage('Harap pilih Nama Bank tujuan refund.'); return false; }
+                if (bank === 'Lainnya' && !bankLain) { Swal.showValidationMessage('Harap tuliskan nama bank lainnya.'); return false; }
+                if (rekening.length < 5) { Swal.showValidationMessage('Nomor rekening tidak valid (minimal 5 digit angka).'); return false; }
+                if (!atasNama) { Swal.showValidationMessage('Harap isi Nama Pemilik Rekening (Atas Nama).'); return false; }
+                if (!disclaimer) { Swal.showValidationMessage('Anda wajib mencentang persetujuan tanggung jawab kebenaran rekening refund.'); return false; }
+                return { bank, bankLain, rekening, atasNama };
+            }
+        }).then((result) => {
+            if (result.isConfirmed) {
+                document.getElementById('auto_refund_invoice_inp').value = invoice;
+                document.getElementById('auto_refund_bank_inp').value = result.value.bank;
+                document.getElementById('auto_refund_bank_lain_inp').value = result.value.bankLain;
+                document.getElementById('auto_refund_rekening_inp').value = result.value.rekening;
+                document.getElementById('auto_refund_atas_nama_inp').value = result.value.atasNama;
+                document.getElementById('auto_refund_disclaimer_inp').value = '1';
+                document.getElementById('form-klaim-refund-auto').submit();
+            }
+        });
+    }
 </script>
+
+<!-- Hidden Form Klaim Rekening Refund Otomatis (>48 Jam) -->
+<form id="form-klaim-refund-auto" method="POST" class="hidden">
+    <input type="hidden" name="action" value="klaim_refund_auto">
+    <input type="hidden" name="no_invoice" id="auto_refund_invoice_inp">
+    <input type="hidden" name="refund_bank" id="auto_refund_bank_inp">
+    <input type="hidden" name="refund_bank_lain" id="auto_refund_bank_lain_inp">
+    <input type="hidden" name="refund_rekening" id="auto_refund_rekening_inp">
+    <input type="hidden" name="refund_atas_nama" id="auto_refund_atas_nama_inp">
+    <input type="hidden" name="refund_disclaimer_ok" id="auto_refund_disclaimer_inp">
+</form>
 
 <!-- Hidden Form Pembatalan Pelanggan Langsung (Menunggu Pembayaran) -->
 <form id="form-cancel-customer" method="POST" class="hidden">

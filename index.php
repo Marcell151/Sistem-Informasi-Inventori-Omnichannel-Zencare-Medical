@@ -7,8 +7,14 @@ require_once __DIR__ . '/config/config.php';
 require_once __DIR__ . '/config/koneksi.php';
 require_once __DIR__ . '/config/auth.php';
 require_once __DIR__ . '/config/layout.php';
+require_once __DIR__ . '/config/sla_helper.php';
 
 requireRole(['superadmin', 'admin']);
+
+// Auto-cancel pesanan Diproses yang lewat batas maksimal 48 jam operasional (di luar Mode Libur)
+zcAutoCancelOverdueDiproses($pdo);
+$dashSlaPolicy = zcLoadSlaPolicy();
+$dashHoliday   = zcGetHolidayInfo($dashSlaPolicy);
 
 $isSuperadmin = ($_SESSION['role'] === 'superadmin');
 $namaUser     = $_SESSION['nama_lengkap'] ?? 'Pengguna';
@@ -261,19 +267,26 @@ $pesananProses = $pdo->query("
     LIMIT 6
 ")->fetchAll();
 
-// Hitung statistik pengingat pesanan berstatus Diproses (Limit Kirim 1x24 Jam)
-$diprosesAlertRow = $pdo->query("
-    SELECT
-        COUNT(*) AS total_diproses,
-        SUM(CASE WHEN TIMESTAMPDIFF(SECOND, COALESCE(paid_at, created_at), NOW()) >= 86400 THEN 1 ELSE 0 END) AS lewat_24j,
-        SUM(CASE WHEN request_batal = 1 THEN 1 ELSE 0 END) AS minta_batal
+// Hitung statistik pengingat pesanan berstatus Diproses (SLA 24j -> Perpanjang +24j -> Auto-Cancel 48j)
+$dashDiprosesRows = $pdo->query("
+    SELECT id, no_invoice, paid_at, created_at, request_batal
     FROM penjualan
     WHERE status_pesanan = 'Diproses'
-")->fetch(PDO::FETCH_ASSOC);
-$dashDiprosesTotal   = (int)($diprosesAlertRow['total_diproses'] ?? 0);
-$dashDiprosesLewat24 = (int)($diprosesAlertRow['lewat_24j'] ?? 0);
-$dashDiprosesBatal   = (int)($diprosesAlertRow['minta_batal'] ?? 0);
-$dashRefundPending   = (int)$pdo->query("SELECT COUNT(*) FROM penjualan WHERE status_pesanan = 'Dibatalkan' AND status_refund = 'Menunggu Transfer'")->fetchColumn();
+")->fetchAll(PDO::FETCH_ASSOC);
+$dashDiprosesTotal    = count($dashDiprosesRows);
+$dashDiprosesLewat24  = 0;
+$dashDiprosesExtended = 0;
+$dashDiprosesBatal    = 0;
+foreach ($dashDiprosesRows as $dr) {
+    if (!empty($dr['request_batal'])) $dashDiprosesBatal++;
+    $stDr = zcGetOrderSlaState($dr, $dashSlaPolicy);
+    if ($stDr['phase'] === 'overdue_24h' || $stDr['phase'] === 'auto_cancel_due') {
+        $dashDiprosesLewat24++;
+    } elseif ($stDr['phase'] === 'extended') {
+        $dashDiprosesExtended++;
+    }
+}
+$dashRefundPending = (int)$pdo->query("SELECT COUNT(*) FROM penjualan WHERE status_pesanan = 'Dibatalkan' AND status_refund = 'Menunggu Transfer'")->fetchColumn();
 
 $pesananPickup = $pdo->query("
     SELECT p.no_invoice, p.created_at, p.paid_at, u.nama_lengkap AS nama_pelanggan,
@@ -300,28 +313,29 @@ layoutHeader(
 <!-- ============================================================ -->
 <?php if ($dashDiprosesTotal > 0 || $dashRefundPending > 0):
     $isUrgentDash = ($dashDiprosesLewat24 > 0);
+    $dashParts = [];
+    if ($dashDiprosesTotal > 0) {
+        $dSub = [];
+        if ($dashHoliday && $dashHoliday['is_now_in_holiday']) {
+            $dSub[] = 'Mode Libur aktif (timer dijeda)';
+        } elseif ($dashDiprosesLewat24 > 0) {
+            $dSub[] = '<span style="color:#dc2626;font-weight:700;">' . $dashDiprosesLewat24 . ' lewat 24 jam</span>';
+        }
+        if ($dashDiprosesExtended > 0) $dSub[] = $dashDiprosesExtended . ' diperpanjang';
+        if ($dashDiprosesBatal > 0)    $dSub[] = '<span style="color:#b45309;font-weight:700;">' . $dashDiprosesBatal . ' minta batal</span>';
+        $dashParts[] = '<strong>' . $dashDiprosesTotal . ' pesanan Diproses</strong> menunggu pengiriman' . (!empty($dSub) ? ' (' . implode(', ', $dSub) . ')' : '');
+    }
+    if ($dashRefundPending > 0) {
+        $dashParts[] = '<strong style="color:#b91c1c;">' . $dashRefundPending . ' refund</strong> menunggu transfer';
+    }
 ?>
-<div style="margin-bottom:14px;padding:12px 16px;border-radius:10px;border:1px solid <?= $isUrgentDash ? '#fca5a5' : '#fcd34d' ?>;background:<?= $isUrgentDash ? '#fef2f2' : '#fffbeb' ?>;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;">
-    <div style="display:flex;align-items:center;gap:10px;">
-        <div style="width:32px;height:32px;border-radius:8px;background:<?= $isUrgentDash ? '#dc2626' : '#d97706' ?>;color:#fff;display:flex;align-items:center;justify-content:center;flex-shrink:0;font-weight:800;font-size:14px;">!</div>
-        <div style="font-size:12px;color:<?= $isUrgentDash ? '#7f1d1d' : '#78350f' ?>;line-height:1.45;">
-            <strong>Pengingat Pesanan Diproses (Limit Kirim 1&times;24 Jam):</strong>
-            <?php if ($dashDiprosesTotal > 0): ?>
-                Ada <strong><?= $dashDiprosesTotal ?> pesanan</strong> sudah dibayar &amp; menunggu dikemas/dikirim
-                <?php if ($dashDiprosesLewat24 > 0): ?>
-                    — <span style="background:#dc2626;color:#fff;padding:1px 6px;border-radius:4px;font-weight:700;font-size:11px;"><?= $dashDiprosesLewat24 ?> melewati 24 jam!</span>
-                <?php endif; ?>
-                <?php if ($dashDiprosesBatal > 0): ?>
-                    &bull; <span style="background:#f59e0b;color:#fff;padding:1px 6px;border-radius:4px;font-weight:700;font-size:11px;"><?= $dashDiprosesBatal ?> pengajuan batal</span>
-                <?php endif; ?>
-            <?php endif; ?>
-            <?php if ($dashRefundPending > 0): ?>
-                <?= $dashDiprosesTotal > 0 ? '&bull;' : '' ?> <strong><?= $dashRefundPending ?> refund</strong> menunggu transfer ke rekening pelanggan.
-            <?php endif; ?>
-        </div>
+<div style="margin-bottom:14px;padding:11px 16px;border-radius:10px;border:1px solid #e2e8f0;border-left:4px solid <?= $isUrgentDash ? '#ef4444' : '#f59e0b' ?>;background:#ffffff;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;">
+    <div style="font-size:12px;color:#334155;line-height:1.5;">
+        <strong style="color:#0f172a;margin-right:4px;">Pengingat Pesanan:</strong>
+        <?= implode(' &middot; ', $dashParts) ?>.
     </div>
-    <a href="admin/pesanan.php?filter=diproses" style="padding:7px 13px;border-radius:8px;background:<?= $isUrgentDash ? '#dc2626' : '#d97706' ?>;color:#fff;font-size:11px;font-weight:700;text-decoration:none;white-space:nowrap;">
-        Proses Pesanan Sekarang &rarr;
+    <a href="admin/pesanan.php?filter=diproses" style="padding:6px 12px;border-radius:7px;border:1px solid #cbd5e1;background:#ffffff;color:#334155;font-size:11px;font-weight:600;text-decoration:none;white-space:nowrap;">
+        Kelola Pesanan &rarr;
     </a>
 </div>
 <?php endif; ?>
@@ -354,15 +368,20 @@ layoutHeader(
                 $bgStyle = $sc[$p['status_pesanan']] ?? 'background:#f1f5f9;color:#334155';
                 $slaHtml = '<span style="color:#94a3b8;font-size:11px;">-</span>';
                 if ($p['status_pesanan'] === 'Diproses') {
-                    $patokanDash = strtotime($p['paid_at'] ?: $p['created_at']);
-                    $sisaDash = ($patokanDash + 86400) - time();
-                    if ($sisaDash <= 0) {
-                        $lewatJ = max(1, (int) floor(abs($sisaDash) / 3600));
+                    $stDash = zcGetOrderSlaState($p, $dashSlaPolicy);
+                    if ($stDash['phase'] === 'holiday_paused') {
+                        $slaHtml = '<span style="font-size:10px;font-weight:700;padding:2px 6px;border-radius:4px;background:#e0e7ff;color:#3730a3;">Jeda Libur</span>';
+                    } elseif ($stDash['phase'] === 'extended') {
+                        $sj = max(0, (int) floor($stDash['rem_48_sec'] / 3600));
+                        $sm = max(0, (int) floor(($stDash['rem_48_sec'] % 3600) / 60));
+                        $slaHtml = '<span style="font-size:10px;font-weight:700;padding:2px 6px;border-radius:4px;background:#e0e7ff;color:#3730a3;">+24j (Sisa ' . $sj . 'j ' . $sm . 'm)</span>';
+                    } elseif ($stDash['phase'] === 'overdue_24h' || $stDash['phase'] === 'auto_cancel_due') {
+                        $lewatJ = max(1, (int) floor(abs($stDash['rem_24_sec']) / 3600));
                         $slaHtml = '<span style="font-size:10px;font-weight:700;padding:2px 6px;border-radius:4px;background:#fee2e2;color:#b91c1c;">Lewat 24j (+' . $lewatJ . 'j)</span>';
                     } else {
-                        $sj = (int) floor($sisaDash / 3600);
-                        $sm = (int) floor(($sisaDash % 3600) / 60);
-                        $slaBg = ($sj < 6) ? 'background:#fef3c7;color:#92400e;' : 'background:#f0f9ff;color:#0369a1;';
+                        $sj = max(0, (int) floor($stDash['rem_24_sec'] / 3600));
+                        $sm = max(0, (int) floor(($stDash['rem_24_sec'] % 3600) / 60));
+                        $slaBg = ($stDash['phase'] === 'urgent_24h') ? 'background:#fef3c7;color:#92400e;' : 'background:#f0f9ff;color:#0369a1;';
                         $slaHtml = '<span style="font-size:10px;font-weight:700;padding:2px 6px;border-radius:4px;' . $slaBg . '">Sisa ' . $sj . 'j ' . $sm . 'm</span>';
                     }
                 }

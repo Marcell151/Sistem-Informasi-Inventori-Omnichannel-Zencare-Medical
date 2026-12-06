@@ -20,6 +20,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'POST') {
 
 require_once __DIR__ . '/../config/config.php';
 require_once __DIR__ . '/../config/koneksi.php';
+require_once __DIR__ . '/../config/sla_helper.php';
 
 $presetNum = (int) ($_POST['preset'] ?? 0);
 if ($presetNum < 1 || $presetNum > 8) {
@@ -58,8 +59,10 @@ function refreshDemoRevisiTimestamps(PDO $pdo): void {
         ['WEB-DEMO-24J-LEWAT',   30 * 3600, null, null],
         ['WEB-DEMO-24J-DEKAT',   21 * 3600 + 30 * 60, null, null],
         ['WEB-DEMO-24J-BARU',    2 * 3600, null, null],
+        ['WEB-DEMO-EXT-PACK',    32 * 3600, null, null],
         ['WEB-DEMO-REQ-BATAL',   5 * 3600, 1 * 3600, null],
         ['WEB-DEMO-REFUND-WAIT', 8 * 3600, 2 * 3600, 1 * 3600],
+        ['WEB-DEMO-AUTO-48J',    50 * 3600, null, 2 * 3600],
     ];
     $now = time();
     $st = $pdo->prepare("
@@ -76,6 +79,39 @@ function refreshDemoRevisiTimestamps(PDO $pdo): void {
         $batalStr = $batalAgo !== null ? date('Y-m-d H:i:s', $now - $batalAgo) : null;
         $st->execute([$crStr, $paidStr, $paidStr, $reqStr, $batalStr, $inv]);
     }
+    // Pastikan 1 transaksi Alkes terjual (POS-20261121-1130) selalu memiliki Garansi Aktif (terjual 3 hari lalu -> sisa 27 hari)
+    $pdo->prepare("UPDATE penjualan SET created_at = ? WHERE no_invoice = 'POS-20261121-1130'")
+        ->execute([date('Y-m-d H:i:s', $now - 3 * 86400)]);
+    // Reset policy SLA ke kondisi awal Preset 8 (Mode Libur mati, 1 pesanan contoh sudah diperpanjang +24j)
+    zcSaveSlaPolicy([
+        'holiday' => [
+            'enabled'    => false,
+            'start_date' => '',
+            'end_date'   => '',
+            'reason'     => '',
+            'updated_at' => '',
+        ],
+        'extensions' => [
+            'WEB-DEMO-EXT-PACK' => [
+                'alasan' => 'Antrean pengemasan pesanan sedang padat',
+                'oleh'   => 'Admin Toko',
+                'waktu'  => date('Y-m-d H:i:s', $now - 6 * 3600),
+            ],
+        ],
+    ]);
+}
+
+function resetCleanSlaPolicy(): void {
+    zcSaveSlaPolicy([
+        'holiday' => [
+            'enabled'    => false,
+            'start_date' => '',
+            'end_date'   => '',
+            'reason'     => '',
+            'updated_at' => '',
+        ],
+        'extensions' => [],
+    ]);
 }
 
 $sqlFile = $presetMap[$presetNum]['path'];
@@ -136,6 +172,8 @@ if ($canFastSwap) {
 
         if ($presetNum === 8) {
             refreshDemoRevisiTimestamps($pdo);
+        } else {
+            resetCleanSlaPolicy();
         }
 
         echo json_encode([
@@ -183,6 +221,8 @@ if ($ret !== 0) {
 
 if ($presetNum === 8) {
     refreshDemoRevisiTimestamps($pdo);
+} else {
+    resetCleanSlaPolicy();
 }
 
 echo json_encode([

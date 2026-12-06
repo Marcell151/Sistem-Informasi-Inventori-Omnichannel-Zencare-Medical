@@ -7,6 +7,7 @@ require_once __DIR__ . '/../config/koneksi.php';
 require_once __DIR__ . '/../config/auth.php';
 require_once __DIR__ . '/../config/layout.php';
 require_once __DIR__ . '/../config/opname_helper.php';
+require_once __DIR__ . '/../config/sla_helper.php';
 
 requireRole(['superadmin', 'admin']);
 
@@ -24,9 +25,87 @@ if ($autoCancelled > 0) {
     $msgType = 'info';
 }
 
+// Auto-cancel pesanan 'Diproses' yang melewati batas maksimal proses 48 jam operasional (di luar Mode Libur)
+$autoCancelled48 = zcAutoCancelOverdueDiproses($pdo);
+if ($autoCancelled48 > 0) {
+    $msg48 = "$autoCancelled48 pesanan 'Diproses' dibatalkan otomatis oleh sistem karena melewati batas maksimal proses 48 jam (stok dipulihkan; pelanggan dapat mengisi rekening refund di Profil).";
+    $msg = $msg ? ($msg . ' ' . $msg48) : $msg48;
+    $msgType = 'info';
+}
+
 // Handle Status Update & Request Batal Pelanggan
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['aksi'])) {
-    if ($_POST['aksi'] === 'tolak_request_batal') {
+    if ($_POST['aksi'] === 'perpanjang_batas') {
+        $idPesanan = intval($_POST['id_penjualan'] ?? 0);
+        $alasanKat = trim($_POST['alasan_perpanjangan_kat'] ?? '');
+        $alasanDet = trim($_POST['alasan_perpanjangan_det'] ?? '');
+        $alasanExt = ($alasanKat === 'Lainnya') ? $alasanDet : ($alasanKat . ($alasanDet !== '' ? ' (' . $alasanDet . ')' : ''));
+        $alasanExt = trim($alasanExt);
+
+        if ($idPesanan && $alasanExt !== '') {
+            $stOrd = $pdo->prepare("SELECT id, no_invoice, status_pesanan FROM penjualan WHERE id = ?");
+            $stOrd->execute([$idPesanan]);
+            $ordRow = $stOrd->fetch(PDO::FETCH_ASSOC);
+            if ($ordRow && $ordRow['status_pesanan'] === 'Diproses') {
+                $pol = zcLoadSlaPolicy();
+                $inv = $ordRow['no_invoice'];
+                if (!empty($pol['extensions'][$inv])) {
+                    $msg = "Pesanan #$inv sudah pernah diperpanjang sebelumnya (maksimal 1× perpanjangan +24 jam).";
+                    $msgType = 'error';
+                } else {
+                    $pol['extensions'][$inv] = [
+                        'alasan' => $alasanExt,
+                        'oleh'   => $_SESSION['nama_lengkap'] ?? 'Admin',
+                        'waktu'  => date('Y-m-d H:i:s'),
+                    ];
+                    zcSaveSlaPolicy($pol);
+                    $msg = "Batas waktu proses pesanan #$inv berhasil diperpanjang +24 jam (batas akhir 48 jam). Alasan \"$alasanExt\" langsung tampil pada halaman Profil Pelanggan.";
+                    $msgType = 'success';
+                }
+            } else {
+                $msg = "Perpanjangan waktu hanya berlaku untuk pesanan berstatus Diproses.";
+                $msgType = 'error';
+            }
+        } else {
+            $msg = "Harap pilih atau tuliskan alasan perpanjangan waktu proses.";
+            $msgType = 'error';
+        }
+    } elseif ($_POST['aksi'] === 'simpan_mode_libur') {
+        $enabled   = ($_POST['holiday_enabled'] ?? '0') === '1';
+        $startDate = trim($_POST['holiday_start'] ?? '');
+        $endDate   = trim($_POST['holiday_end'] ?? '');
+        $reason    = trim($_POST['holiday_reason'] ?? '');
+
+        $pol = zcLoadSlaPolicy();
+        if (!$enabled) {
+            $pol['holiday'] = [
+                'enabled'    => false,
+                'start_date' => '',
+                'end_date'   => '',
+                'reason'     => '',
+                'updated_at' => date('Y-m-d H:i:s'),
+            ];
+            zcSaveSlaPolicy($pol);
+            $msg = "Mode Libur Toko telah dinonaktifkan. Perhitungan batas proses 1×24 jam / 48 jam kembali berjalan normal.";
+            $msgType = 'success';
+        } else {
+            if ($startDate === '' || $endDate === '' || strtotime($endDate) < strtotime($startDate)) {
+                $msg = "Tanggal mulai dan selesai libur tidak valid.";
+                $msgType = 'error';
+            } else {
+                $pol['holiday'] = [
+                    'enabled'    => true,
+                    'start_date' => $startDate,
+                    'end_date'   => $endDate,
+                    'reason'     => $reason !== '' ? $reason : 'Libur Operasional Toko',
+                    'updated_at' => date('Y-m-d H:i:s'),
+                ];
+                zcSaveSlaPolicy($pol);
+                $msg = "Mode Libur Toko diaktifkan ($startDate s.d. $endDate). Timer batas proses 24j/48j otomatis terjeda selama periode libur dan pemberitahuan tampil di E-Commerce.";
+                $msgType = 'success';
+            }
+        }
+    } elseif ($_POST['aksi'] === 'tolak_request_batal') {
         $idPesanan = intval($_POST['id_penjualan'] ?? 0);
         if ($idPesanan) {
             $pdo->prepare("UPDATE penjualan SET request_batal = 0, refund_bank = NULL, refund_rekening = NULL, refund_atas_nama = NULL WHERE id = ?")->execute([$idPesanan]);
@@ -450,70 +529,84 @@ layoutHeader('Manajemen Pesanan E-Commerce & POS', 'Kelola status pesanan toko o
 <?php endif; ?>
 
 <?php
-// Hitung pengingat pesanan berstatus Diproses (limit kirim 1x24 jam) & refund tertunda
+// Hitung pengingat pesanan berstatus Diproses (SLA 24j -> Perpanjang +24j -> Auto-Cancel 48j) & refund tertunda
+$slaPolicy = zcLoadSlaPolicy();
+$holidayInfo = zcGetHolidayInfo($slaPolicy);
 $diprosesTotalCount = 0;
 $diprosesLewat24Count = 0;
 $diprosesMendesakCount = 0;
+$diprosesExtendedCount = 0;
 $refundMenungguCount = 0;
-$nowTs = time();
+$autoRefundWaitInputCount = 0;
+$orderSlaMap = [];
 foreach ($orders as $ordCheck) {
     if ($ordCheck['status_pesanan'] === 'Diproses') {
         $diprosesTotalCount++;
-        $patokan = strtotime($ordCheck['paid_at'] ?: $ordCheck['created_at']);
-        $umurJam = ($nowTs - $patokan) / 3600;
-        if ($umurJam >= 24) {
+        $slaSt = zcGetOrderSlaState($ordCheck, $slaPolicy);
+        $orderSlaMap[$ordCheck['id']] = $slaSt;
+        if ($slaSt['phase'] === 'overdue_24h' || $slaSt['phase'] === 'auto_cancel_due') {
             $diprosesLewat24Count++;
-        } elseif ($umurJam >= 18) {
+        } elseif ($slaSt['phase'] === 'extended') {
+            $diprosesExtendedCount++;
+        } elseif ($slaSt['phase'] === 'urgent_24h') {
             $diprosesMendesakCount++;
         }
     }
-    if ($ordCheck['status_pesanan'] === 'Dibatalkan' && ($ordCheck['status_refund'] ?? '') === 'Menunggu Transfer') {
-        $refundMenungguCount++;
+    if ($ordCheck['status_pesanan'] === 'Dibatalkan') {
+        if (($ordCheck['status_refund'] ?? '') === 'Menunggu Transfer') {
+            $refundMenungguCount++;
+        } elseif (!empty($ordCheck['paid_at']) && empty($ordCheck['refund_rekening']) && stripos((string)($ordCheck['dibatalkan_oleh'] ?? ''), 'Sistem (Batas Proses') !== false) {
+            $autoRefundWaitInputCount++;
+        }
     }
 }
 ?>
 
-<?php if ($diprosesTotalCount > 0 || $refundMenungguCount > 0): ?>
+<?php if ($holidayInfo && $holidayInfo['is_active_or_upcoming']): ?>
+    <div class="mb-4 px-4 py-3 rounded-xl bg-white border border-zcBrd border-l-4 border-l-slate-600 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+        <div class="text-slate-700 leading-relaxed">
+            <span class="font-bold text-slate-900">Mode Libur Toko <?= $holidayInfo['is_now_in_holiday'] ? 'Aktif' : 'Terjadwal' ?></span>
+            <span class="text-slate-500">(<?= htmlspecialchars($holidayInfo['label_range']) ?>)</span>
+            &mdash; <?= htmlspecialchars($holidayInfo['reason']) ?>.
+            <span class="text-slate-500">Timer batas proses dijeda selama periode libur.</span>
+        </div>
+        <button type="button" onclick="bukaModalModeLibur()" class="px-3 py-1.5 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 font-semibold text-[11px] rounded-lg shrink-0 cursor-pointer self-end sm:self-center">
+            Atur Libur
+        </button>
+    </div>
+<?php endif; ?>
+
+<?php if ($diprosesTotalCount > 0 || $refundMenungguCount > 0 || $autoRefundWaitInputCount > 0): ?>
     <?php
     $isUrgentBanner = ($diprosesLewat24Count > 0);
-    $bannerCls = $isUrgentBanner
-        ? 'bg-rose-50 border-rose-300 text-rose-900'
-        : 'bg-amber-50 border-amber-300 text-amber-950';
+    $accentBorder   = $isUrgentBanner ? 'border-l-rose-500' : 'border-l-amber-500';
+    $infoParts = [];
+    if ($diprosesTotalCount > 0) {
+        $subParts = [];
+        if ($diprosesLewat24Count > 0)  $subParts[] = '<span class="text-rose-600 font-semibold">' . $diprosesLewat24Count . ' lewat 24 jam</span>';
+        if ($diprosesMendesakCount > 0) $subParts[] = '<span class="text-amber-700 font-semibold">' . $diprosesMendesakCount . ' mendekati 24 jam</span>';
+        if ($diprosesExtendedCount > 0) $subParts[] = '<span class="text-slate-700 font-semibold">' . $diprosesExtendedCount . ' diperpanjang</span>';
+        $subTxt = !empty($subParts) ? ' (' . implode(', ', $subParts) . ')' : '';
+        $infoParts[] = '<strong>' . $diprosesTotalCount . ' pesanan Diproses</strong> menunggu pengemasan' . $subTxt;
+    }
+    if ($refundMenungguCount > 0) {
+        $infoParts[] = '<strong class="text-rose-700">' . $refundMenungguCount . ' refund</strong> menunggu transfer';
+    }
+    if ($autoRefundWaitInputCount > 0) {
+        $infoParts[] = '<strong>' . $autoRefundWaitInputCount . ' batal otomatis (&gt;48j)</strong> menunggu rekening pelanggan';
+    }
     ?>
-    <div class="mb-5 p-4 rounded-2xl border <?= $bannerCls ?> shadow-2xs flex flex-col md:flex-row md:items-center justify-between gap-3">
-        <div class="flex items-start gap-3">
-            <div class="w-9 h-9 rounded-xl <?= $isUrgentBanner ? 'bg-rose-600 text-white' : 'bg-amber-500 text-white' ?> flex items-center justify-center shrink-0 shadow-xs">
-                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-            </div>
-            <div class="text-xs leading-relaxed">
-                <div class="font-extrabold text-[13px]">
-                    Pengingat Operasional Pesanan (Limit Kirim 1&times;24 Jam)
-                </div>
-                <p class="mt-0.5">
-                    <?php if ($diprosesTotalCount > 0): ?>
-                        Terdapat <strong><?= $diprosesTotalCount ?> pesanan berstatus Diproses</strong> yang menunggu pengemasan &amp; pengiriman.
-                        <?php if ($diprosesLewat24Count > 0): ?>
-                            <span class="inline-block px-1.5 py-0.5 rounded bg-rose-600 text-white font-bold text-[10.5px] ml-1"><?= $diprosesLewat24Count ?> melewati batas 1&times;24 jam!</span>
-                        <?php elseif ($diprosesMendesakCount > 0): ?>
-                            <span class="inline-block px-1.5 py-0.5 rounded bg-amber-600 text-white font-bold text-[10.5px] ml-1"><?= $diprosesMendesakCount ?> mendekati batas 24 jam</span>
-                        <?php endif; ?>
-                    <?php endif; ?>
-                    <?php if ($refundMenungguCount > 0): ?>
-                        <span class="<?= $diprosesTotalCount > 0 ? 'block mt-0.5' : '' ?>">
-                            Terdapat <strong class="text-rose-700"><?= $refundMenungguCount ?> pesanan dibatalkan menunggu transfer refund</strong> ke rekening pelanggan.
-                        </span>
-                    <?php endif; ?>
-                </p>
-            </div>
+    <div class="mb-5 px-4 py-3 rounded-xl bg-white border border-zcBrd border-l-4 <?= $accentBorder ?> flex flex-col md:flex-row md:items-center justify-between gap-2.5 text-xs">
+        <div class="text-slate-700 leading-relaxed">
+            <span class="font-bold text-slate-900 mr-1.5">Pengingat Pesanan:</span>
+            <span><?= implode(' &middot; ', $infoParts) ?>.</span>
         </div>
-        <div class="flex items-center gap-2 shrink-0 self-end md:self-center">
-            <?php if ($diprosesTotalCount > 0): ?>
-            <button type="button" onclick="filterType('diproses', document.getElementById('tab-diproses'))"
-                class="px-3.5 py-2 <?= $isUrgentBanner ? 'bg-rose-600 hover:bg-rose-700' : 'bg-amber-600 hover:bg-amber-700' ?> text-white text-xs font-bold rounded-xl shadow-xs transition cursor-pointer whitespace-nowrap">
-                Lihat <?= $diprosesTotalCount ?> Pesanan Diproses &rarr;
-            </button>
-            <?php endif; ?>
-        </div>
+        <?php if ($diprosesTotalCount > 0): ?>
+        <button type="button" onclick="filterType('diproses', document.getElementById('tab-diproses'))"
+            class="px-3 py-1.5 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-[11px] font-semibold rounded-lg transition cursor-pointer whitespace-nowrap shrink-0 self-end md:self-center">
+            Lihat Perlu Diproses
+        </button>
+        <?php endif; ?>
     </div>
 <?php endif; ?>
 
@@ -523,8 +616,24 @@ foreach ($orders as $ordCheck) {
         <p class="text-xs text-zcMut mt-0.5">Total: <span id="lbl_count"><?= count($orders) ?></span> pesanan terbaru</p>
     </div>
     
-    <div class="bg-white border border-zcBrd p-1 rounded-xl flex flex-wrap shadow-sm inline-flex gap-0.5">
-        <button onclick="filterType('semua', this)" class="tab-btn px-3.5 py-2 text-xs font-bold rounded-lg transition bg-slate-800 text-white shadow-md shadow-slate-800/20" data-target="semua">Semua</button>
+    <div class="flex flex-wrap items-center gap-2">
+        <button type="button" onclick="bukaModalModeLibur()" class="px-3 py-2 rounded-xl text-xs font-bold border transition shadow-2xs cursor-pointer inline-flex items-center gap-1.5 <?= ($holidayInfo && $holidayInfo['is_active_or_upcoming']) ? 'bg-indigo-600 text-white border-indigo-700 hover:bg-indigo-700' : 'bg-white text-slate-700 border-zcBrd hover:bg-slate-50' ?>">
+            <span class="w-2 h-2 rounded-full <?= ($holidayInfo && $holidayInfo['is_active_or_upcoming']) ? 'bg-emerald-300' : 'bg-slate-300' ?>"></span>
+            <span>Mode Libur Toko</span>
+        </button>
+        <select id="filter_status" onchange="filterByStatus(this.value)" class="px-3 py-2 rounded-xl text-xs font-semibold bg-white border border-zcBrd text-slate-700 shadow-2xs focus:outline-none focus:border-zc cursor-pointer">
+            <option value="semua">Semua Status</option>
+            <option value="Menunggu Pembayaran">Menunggu Pembayaran</option>
+            <option value="Diproses">Diproses</option>
+            <option value="Siap Diambil">Siap Diambil</option>
+            <option value="Dikirim">Dikirim</option>
+            <option value="Selesai">Selesai</option>
+            <option value="Dibatalkan">Dibatalkan</option>
+            <option value="minta_batal">Minta Batal</option>
+            <option value="perlu_refund">Perlu Refund</option>
+        </select>
+        <div class="bg-white border border-zcBrd p-1 rounded-xl flex flex-wrap shadow-sm inline-flex gap-0.5">
+        <button id="tab-semua" onclick="filterType('semua', this)" class="tab-btn px-3.5 py-2 text-xs font-bold rounded-lg transition bg-slate-800 text-white shadow-md shadow-slate-800/20" data-target="semua">Semua</button>
         <button id="tab-diproses" onclick="filterType('diproses', this)" class="tab-btn px-3.5 py-2 text-xs font-bold rounded-lg transition text-slate-500 hover:text-zcTxt hover:bg-slate-50 flex items-center gap-1.5" data-target="diproses">
             <span>Perlu Diproses</span>
             <?php if ($diprosesTotalCount > 0): ?>
@@ -533,6 +642,7 @@ foreach ($orders as $ordCheck) {
         </button>
         <button onclick="filterType('ecommerce', this)" class="tab-btn px-3.5 py-2 text-xs font-bold rounded-lg transition text-slate-500 hover:text-zcTxt hover:bg-slate-50" data-target="ecommerce">E-Commerce</button>
         <button onclick="filterType('pos', this)" class="tab-btn px-3.5 py-2 text-xs font-bold rounded-lg transition text-slate-500 hover:text-zcTxt hover:bg-slate-50" data-target="pos">Kasir POS</button>
+        </div>
     </div>
 </div>
 
@@ -590,7 +700,7 @@ foreach ($orders as $ordCheck) {
                             ? 'h-8 w-[152px] text-[11px] border border-slate-200 rounded-lg px-2 bg-slate-50 text-slate-400 font-semibold cursor-not-allowed text-center'
                             : 'h-8 w-[152px] text-[11px] border border-zcBrd rounded-lg px-2 bg-white font-semibold text-slate-700 hover:border-zc focus:outline-none focus:ring-1 focus:ring-zc cursor-pointer transition text-center';
                         ?>
-                        <tr class="order-row hover:bg-slate-50/60 transition cursor-pointer" data-tipe="<?= htmlspecialchars($o['tipe_transaksi']) ?>" data-status="<?= htmlspecialchars($o['status_pesanan']) ?>" onclick="toggleDetail(<?= $o['id'] ?>)">
+                        <tr class="order-row hover:bg-slate-50/60 transition cursor-pointer" data-tipe="<?= htmlspecialchars($o['tipe_transaksi']) ?>" data-status="<?= htmlspecialchars($o['status_pesanan']) ?>" data-req-batal="<?= !empty($o['request_batal']) ? '1' : '0' ?>" data-refund="<?= htmlspecialchars($o['status_refund'] ?? 'Tidak Ada') ?>" onclick="toggleDetail(<?= $o['id'] ?>)">
                             <td class="px-3 py-3.5 whitespace-nowrap">
                                 <div class="flex items-center gap-2">
                                     <svg id="icon-<?= $o['id'] ?>" class="w-4 h-4 text-zcMut transition-transform shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18l6-6-6-6"/></svg>
@@ -625,30 +735,49 @@ foreach ($orders as $ordCheck) {
                                         <?= htmlspecialchars($o['status_pesanan']) ?>
                                     </span>
                                     <?php if ($o['status_pesanan'] === 'Diproses'):
-                                        $patokanAdm = strtotime($o['paid_at'] ?: $o['created_at']);
-                                        $sisaAdmDetik = ($patokanAdm + 86400) - time();
-                                        if ($sisaAdmDetik <= 0):
-                                            $lewatJam = max(1, (int) floor(abs($sisaAdmDetik) / 3600));
+                                        $slaSt = $orderSlaMap[$o['id']] ?? zcGetOrderSlaState($o, $slaPolicy);
+                                        if ($slaSt['phase'] === 'holiday_paused'):
                                     ?>
-                                        <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9.5px] font-extrabold bg-rose-100 text-rose-800 border border-rose-300 whitespace-nowrap" title="Pesanan melewati batas kirim 1×24 jam">
-                                            &#9888; Lewat 24j (+<?= $lewatJam ?>j)
+                                        <span class="text-[10.5px] font-medium text-slate-500 whitespace-nowrap" title="Timer SLA dijeda selama Mode Libur Toko">
+                                            Dijeda (Libur)
                                         </span>
-                                    <?php else:
-                                        $sisaJamAdm = (int) floor($sisaAdmDetik / 3600);
-                                        $sisaMntAdm = (int) floor(($sisaAdmDetik % 3600) / 60);
-                                        $slaCls = ($sisaJamAdm < 6) ? 'bg-amber-100 text-amber-900 border-amber-300' : 'bg-sky-50 text-sky-800 border-sky-200';
+                                    <?php elseif ($slaSt['phase'] === 'extended'):
+                                        $sisa48Jam = max(0, (int) floor($slaSt['rem_48_sec'] / 3600));
+                                        $sisa48Mnt = max(0, (int) floor(($slaSt['rem_48_sec'] % 3600) / 60));
                                     ?>
-                                        <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9.5px] font-bold border <?= $slaCls ?> whitespace-nowrap" title="Sisa batas kirim 1×24 jam">
-                                            &#9201; Sisa <?= $sisaJamAdm ?>j <?= $sisaMntAdm ?>m
+                                        <span class="text-[10.5px] font-semibold text-slate-600 whitespace-nowrap" title="Diperpanjang +24 jam: <?= htmlspecialchars($slaSt['extension']['alasan'] ?? '') ?>">
+                                            +24j &middot; Sisa <?= $sisa48Jam ?>j <?= $sisa48Mnt ?>m
+                                        </span>
+                                    <?php elseif ($slaSt['phase'] === 'overdue_24h' || $slaSt['phase'] === 'auto_cancel_due'):
+                                        $lewatJam = max(1, (int) floor(abs($slaSt['rem_24_sec']) / 3600));
+                                        $sisaAutoJ = max(0, (int) ceil($slaSt['rem_48_sec'] / 3600));
+                                    ?>
+                                        <span class="text-[10.5px] font-semibold text-rose-600 whitespace-nowrap" title="Lewat target 24 jam — otomatis dibatalkan sistem pada batas 48 jam">
+                                            Lewat 24j (+<?= $lewatJam ?>j)
+                                        </span>
+                                        <?php if (!empty($o['paid_at'])): ?>
+                                        <span class="text-[9.5px] text-slate-400 whitespace-nowrap">Auto-batal dlm <?= $sisaAutoJ ?>j</span>
+                                        <?php endif; ?>
+                                    <?php else:
+                                        $sisaJamAdm = max(0, (int) floor($slaSt['rem_24_sec'] / 3600));
+                                        $sisaMntAdm = max(0, (int) floor(($slaSt['rem_24_sec'] % 3600) / 60));
+                                        $slaTxtCls = ($slaSt['phase'] === 'urgent_24h') ? 'text-amber-700 font-semibold' : 'text-slate-500 font-medium';
+                                    ?>
+                                        <span class="text-[10.5px] <?= $slaTxtCls ?> whitespace-nowrap" title="Sisa batas proses normal 1×24 jam">
+                                            Sisa <?= $sisaJamAdm ?>j <?= $sisaMntAdm ?>m
                                         </span>
                                     <?php endif; endif; ?>
                                     <?php if (!empty($o['request_batal']) && $o['status_pesanan'] === 'Diproses'): ?>
-                                        <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9.5px] font-extrabold bg-amber-500 text-white shadow-2xs animate-pulse whitespace-nowrap" title="Pelanggan mengajukan pembatalan & refund">
+                                        <span class="text-[10px] font-bold text-amber-700 whitespace-nowrap" title="Pelanggan mengajukan pembatalan & refund">
                                             Minta Batal
                                         </span>
                                     <?php elseif ($o['status_pesanan'] === 'Dibatalkan' && ($o['status_refund'] ?? '') === 'Menunggu Transfer'): ?>
-                                        <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9.5px] font-extrabold bg-rose-600 text-white shadow-2xs whitespace-nowrap" title="Menunggu transfer refund ke rekening pelanggan">
+                                        <span class="text-[10px] font-bold text-rose-600 whitespace-nowrap" title="Menunggu transfer refund ke rekening pelanggan">
                                             Perlu Refund
+                                        </span>
+                                    <?php elseif ($o['status_pesanan'] === 'Dibatalkan' && !empty($o['paid_at']) && empty($o['refund_rekening']) && stripos((string)($o['dibatalkan_oleh'] ?? ''), 'Sistem (Batas Proses') !== false): ?>
+                                        <span class="text-[10px] font-semibold text-amber-700 whitespace-nowrap" title="Auto-batal >48j, menunggu pelanggan isi rekening refund">
+                                            Tunggu Rek. Refund
                                         </span>
                                     <?php elseif ($o['status_pesanan'] === 'Dibatalkan' && ($o['status_refund'] ?? '') === 'Selesai'): ?>
                                         <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9.5px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200 whitespace-nowrap">
@@ -749,6 +878,32 @@ foreach ($orders as $ordCheck) {
                                     </div>
                                     <?php endif; ?>
 
+                                    <?php if ($o['status_pesanan'] === 'Diproses' && empty($o['request_batal'])):
+                                        $slaDet = $orderSlaMap[$o['id']] ?? zcGetOrderSlaState($o, $slaPolicy);
+                                        $detAccent = $slaDet['is_extended'] ? 'border-l-slate-500' : (($slaDet['phase'] === 'overdue_24h') ? 'border-l-rose-500' : 'border-l-slate-300');
+                                    ?>
+                                    <div class="mb-3 px-3.5 py-2.5 rounded-lg bg-white border border-slate-200 border-l-4 <?= $detAccent ?> text-slate-700 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2.5" onclick="event.stopPropagation()">
+                                        <div class="leading-relaxed text-[11.5px]">
+                                            <?php if ($slaDet['is_extended']): ?>
+                                                <span class="font-bold text-slate-900">Batas proses diperpanjang (+24 jam):</span>
+                                                "<?= htmlspecialchars($slaDet['extension']['alasan']) ?>"
+                                                <span class="text-slate-500">(<?= htmlspecialchars($slaDet['extension']['oleh'] ?? 'Admin') ?>, <?= !empty($slaDet['extension']['waktu']) ? date('d/m/Y H:i', strtotime($slaDet['extension']['waktu'])) : '-' ?>). Otomatis dibatalkan jika melewati batas akhir 48 jam.</span>
+                                            <?php elseif ($slaDet['phase'] === 'overdue_24h'): ?>
+                                                <span class="font-bold text-rose-700">Melewati target 1&times;24 jam.</span>
+                                                <span class="text-slate-600">Segera proses pengiriman atau ajukan perpanjangan +24 jam disertai alasan agar tampil di halaman pelanggan (otomatis dibatalkan pada batas 48 jam).</span>
+                                            <?php else: ?>
+                                                <span class="font-semibold text-slate-800">Target proses 1&times;24 jam</span>
+                                                <span class="text-slate-500">(batas akhir 48 jam). Ajukan perpanjangan +24 jam jika pengemasan membutuhkan waktu tambahan.</span>
+                                            <?php endif; ?>
+                                        </div>
+                                        <?php if (!$slaDet['is_extended']): ?>
+                                        <button type="button" onclick="bukaModalPerpanjangBatas(<?= (int)$o['id'] ?>, '<?= htmlspecialchars($o['no_invoice'], ENT_QUOTES) ?>')" class="px-3 py-1.5 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 font-semibold text-[11px] rounded-lg transition cursor-pointer shrink-0 whitespace-nowrap self-end sm:self-center">
+                                            Perpanjang +24 Jam
+                                        </button>
+                                        <?php endif; ?>
+                                    </div>
+                                    <?php endif; ?>
+
                                     <?php if ($o['status_pesanan'] === 'Dibatalkan'): ?>
                                     <div class="mb-3 p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 text-xs flex flex-col gap-2 shadow-2xs">
                                         <div class="flex items-start gap-2">
@@ -780,6 +935,10 @@ foreach ($orders as $ordCheck) {
                                                 &#10003; Refund Selesai Ditransfer<?= !empty($o['waktu_refund']) ? ' (' . date('d/m/Y H:i', strtotime($o['waktu_refund'])) . ' WIB)' : '' ?>
                                             </span>
                                             <?php endif; ?>
+                                        </div>
+                                        <?php elseif (!empty($o['paid_at']) && stripos((string)($o['dibatalkan_oleh'] ?? ''), 'Sistem (Batas Proses') !== false): ?>
+                                        <div class="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-[11px]">
+                                            <strong>Menunggu Data Rekening Refund Pelanggan:</strong> Pesanan sudah lunas (<strong>Rp <?= number_format((float)$o['total_harga'], 0, ',', '.') ?></strong>) dan dibatalkan otomatis karena melewati batas proses 48 jam. Pelanggan diminta mengisi Bank &amp; No. Rekening tujuan refund pada halaman Profil Pelanggan.
                                         </div>
                                         <?php endif; ?>
                                     </div>
@@ -910,6 +1069,10 @@ foreach ($orders as $ordCheck) {
                                                         </div>
                                                         <?php if ($expTxt): ?>
                                                             <span class="text-[11px] text-emerald-700 font-extrabold bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200 w-fit"><?= $expTxt ?></span>
+                                                        <?php elseif (($it['kategori'] ?? '') === 'Alat Kesehatan' && in_array($o['status_pesanan'], ['Selesai', 'Dikirim'], true) && !empty($cleanBatchesList[0])): ?>
+                                                            <a href="../inventori/logistik_medis.php?tab=sn&amp;id_variasi=<?= (int)$it['id_variasi'] ?>&amp;sn=<?= urlencode($o['no_invoice']) ?>" onclick="event.stopPropagation()" class="text-[11px] font-semibold text-slate-700 hover:text-[#0f2d5a] underline underline-offset-2 whitespace-nowrap w-fit">
+                                                                Cek Garansi / Retur SN (<?= count($cleanBatchesList) ?> Unit) &rarr;
+                                                            </a>
                                                         <?php endif; ?>
                                                     </div>
                                                 <?php endif; ?>
@@ -1071,22 +1234,38 @@ foreach ($orders as $ordCheck) {
 </div>
 
 <script>
-function filterType(type, btn) {
+let currentTypeFilter = 'semua';
+let currentStatusFilter = 'semua';
+
+function setActiveTabBtn(btn) {
     document.querySelectorAll('.tab-btn').forEach(b => {
         b.className = 'tab-btn px-3.5 py-2 text-xs font-bold rounded-lg transition text-slate-500 hover:text-zcTxt hover:bg-slate-50 flex items-center gap-1.5';
     });
     if (btn) {
         btn.className = 'tab-btn px-3.5 py-2 text-xs font-bold rounded-lg transition bg-slate-800 text-white shadow-md shadow-slate-800/20 flex items-center gap-1.5';
     }
+}
 
+function applyOrderFilters() {
     let count = 0;
     document.querySelectorAll('.order-row').forEach(row => {
         const id = row.getAttribute('onclick').match(/\d+/)[0];
         const detailRow = document.getElementById('detail-' + id);
-        const match = (type === 'semua')
-            || (type === 'diproses' && row.dataset.status === 'Diproses')
-            || (row.dataset.tipe === type);
-        if (match) {
+
+        const matchType = (currentTypeFilter === 'semua')
+            || (currentTypeFilter === 'diproses' && row.dataset.status === 'Diproses')
+            || (row.dataset.tipe === currentTypeFilter);
+
+        let matchStatus = true;
+        if (currentStatusFilter === 'minta_batal') {
+            matchStatus = (row.dataset.status === 'Diproses' && row.dataset.reqBatal === '1');
+        } else if (currentStatusFilter === 'perlu_refund') {
+            matchStatus = (row.dataset.status === 'Dibatalkan' && row.dataset.refund === 'Menunggu Transfer');
+        } else if (currentStatusFilter !== 'semua') {
+            matchStatus = (row.dataset.status === currentStatusFilter);
+        }
+
+        if (matchType && matchStatus) {
             row.style.display = '';
             count++;
         } else {
@@ -1095,6 +1274,26 @@ function filterType(type, btn) {
         }
     });
     document.getElementById('lbl_count').innerText = count;
+}
+
+function filterType(type, btn) {
+    currentTypeFilter = type;
+    setActiveTabBtn(btn);
+    if (type === 'diproses') {
+        currentStatusFilter = 'semua';
+        const sel = document.getElementById('filter_status');
+        if (sel) sel.value = 'semua';
+    }
+    applyOrderFilters();
+}
+
+function filterByStatus(statusVal) {
+    currentStatusFilter = statusVal;
+    if (currentTypeFilter === 'diproses' && statusVal !== 'semua' && statusVal !== 'Diproses' && statusVal !== 'minta_batal') {
+        currentTypeFilter = 'semua';
+        setActiveTabBtn(document.getElementById('tab-semua'));
+    }
+    applyOrderFilters();
 }
 
 document.addEventListener('DOMContentLoaded', function() {
@@ -2047,7 +2246,134 @@ function proceedPackingMatch(val, targetStatus, fromCamera = false) {
         }
     });
 })();
+
+function bukaModalPerpanjangBatas(idPesanan, noInvoice) {
+    Swal.fire({
+        title: 'Perpanjang Batas Proses (+24 Jam)',
+        width: 500,
+        html: `
+            <div class="text-left text-xs text-slate-700 space-y-2.5">
+                <p class="text-slate-600">Pesanan <strong class="font-mono text-[#0f2d5a]">#${noInvoice}</strong> akan mendapat tambahan waktu proses <strong>+24 jam</strong> (maksimal 1&times;, batas akhir 48 jam). Alasan yang Anda pilih akan ditampilkan langsung di halaman Profil Pelanggan:</p>
+                <div class="space-y-1.5">
+                    <label class="flex items-center gap-2 p-2 border border-slate-200 rounded-lg cursor-pointer hover:bg-slate-50">
+                        <input type="radio" name="ext_kat" value="Antrean pengemasan pesanan sedang padat" checked onchange="document.getElementById('ext_det_box').classList.add('hidden')">
+                        <span>Antrean pengemasan pesanan sedang padat</span>
+                    </label>
+                    <label class="flex items-center gap-2 p-2 border border-slate-200 rounded-lg cursor-pointer hover:bg-slate-50">
+                        <input type="radio" name="ext_kat" value="Pengemasan khusus alat kesehatan / barang pecah belah" onchange="document.getElementById('ext_det_box').classList.add('hidden')">
+                        <span>Pengemasan khusus alat kesehatan / barang pecah belah</span>
+                    </label>
+                    <label class="flex items-center gap-2 p-2 border border-slate-200 rounded-lg cursor-pointer hover:bg-slate-50">
+                        <input type="radio" name="ext_kat" value="Kendala jadwal penjemputan kurir ekspedisi" onchange="document.getElementById('ext_det_box').classList.add('hidden')">
+                        <span>Kendala jadwal penjemputan kurir ekspedisi</span>
+                    </label>
+                    <label class="flex items-center gap-2 p-2 border border-slate-200 rounded-lg cursor-pointer hover:bg-slate-50">
+                        <input type="radio" name="ext_kat" value="Lainnya" onchange="document.getElementById('ext_det_box').classList.remove('hidden')">
+                        <span>Alasan operasional lainnya...</span>
+                    </label>
+                </div>
+                <div id="ext_det_box" class="hidden">
+                    <label class="block text-[11px] font-bold text-slate-700 mb-1">Tuliskan Alasan Perpanjangan *</label>
+                    <textarea id="ext_det_txt" rows="2" placeholder="Contoh: Menunggu pengemasan tambahan pelindung sterilitas..." class="w-full text-xs border border-slate-300 rounded-lg p-2"></textarea>
+                </div>
+            </div>
+        `,
+        showCancelButton: true,
+        confirmButtonColor: '#4f46e5',
+        cancelButtonColor: '#64748b',
+        confirmButtonText: 'Simpan Perpanjangan +24 Jam',
+        cancelButtonText: 'Batal',
+        preConfirm: () => {
+            const sel = document.querySelector('input[name="ext_kat"]:checked');
+            const kat = sel ? sel.value : '';
+            const det = (document.getElementById('ext_det_txt')?.value || '').trim();
+            if (!kat) { Swal.showValidationMessage('Pilih alasan perpanjangan.'); return false; }
+            if (kat === 'Lainnya' && !det) { Swal.showValidationMessage('Harap tuliskan alasan perpanjangan.'); return false; }
+            return { kat, det };
+        }
+    }).then(res => {
+        if (res.isConfirmed) {
+            document.getElementById('ext_id_penjualan').value = idPesanan;
+            document.getElementById('ext_alasan_kat').value = res.value.kat;
+            document.getElementById('ext_alasan_det').value = res.value.det;
+            document.getElementById('form-perpanjang-batas').submit();
+        }
+    });
+}
+
+function bukaModalModeLibur() {
+    const curEnabled = <?= !empty($slaPolicy['holiday']['enabled']) ? 'true' : 'false' ?>;
+    const curStart   = <?= json_encode($slaPolicy['holiday']['start_date'] ?: date('Y-m-d')) ?>;
+    const curEnd     = <?= json_encode($slaPolicy['holiday']['end_date'] ?: date('Y-m-d', strtotime('+2 days'))) ?>;
+    const curReason  = <?= json_encode($slaPolicy['holiday']['reason'] ?: 'Libur Hari Raya / Cuti Bersama — Pesanan diproses saat toko buka kembali') ?>;
+
+    Swal.fire({
+        title: 'Pengaturan Mode Libur Toko',
+        width: 500,
+        html: `
+            <div class="text-left text-xs text-slate-700 space-y-3">
+                <p class="text-slate-600 leading-relaxed">Saat <strong>Mode Libur Toko</strong> aktif, timer batas proses 24j/48j <strong>otomatis terjeda (pause)</strong> sehingga pesanan tidak terkena batal otomatis selama libur, dan pemberitahuan jadwal libur langsung tampil di E-Commerce &amp; Profil Pelanggan.</p>
+                <label class="flex items-center gap-2.5 p-2.5 rounded-lg border border-indigo-200 bg-indigo-50/70 cursor-pointer font-bold text-indigo-950">
+                    <input type="checkbox" id="hol_enabled" ${curEnabled ? 'checked' : ''} class="w-4 h-4 accent-indigo-600">
+                    <span>Aktifkan Mode Libur Toko</span>
+                </label>
+                <div class="grid grid-cols-2 gap-2.5">
+                    <div>
+                        <label class="block text-[11px] font-bold text-slate-600 mb-1">Tanggal Mulai Libur</label>
+                        <input type="date" id="hol_start" value="${curStart}" class="w-full text-xs border border-slate-300 rounded-lg px-2.5 py-2">
+                    </div>
+                    <div>
+                        <label class="block text-[11px] font-bold text-slate-600 mb-1">Tanggal Selesai Libur</label>
+                        <input type="date" id="hol_end" value="${curEnd}" class="w-full text-xs border border-slate-300 rounded-lg px-2.5 py-2">
+                    </div>
+                </div>
+                <div>
+                    <label class="block text-[11px] font-bold text-slate-600 mb-1">Keterangan / Alasan Libur (Tampil ke Pelanggan)</label>
+                    <input type="text" id="hol_reason" value="${curReason.replace(/"/g, '&quot;')}" placeholder="Contoh: Libur Natal & Tahun Baru" class="w-full text-xs border border-slate-300 rounded-lg px-2.5 py-2">
+                </div>
+            </div>
+        `,
+        showCancelButton: true,
+        confirmButtonColor: '#4f46e5',
+        cancelButtonColor: '#64748b',
+        confirmButtonText: 'Simpan Pengaturan Libur',
+        cancelButtonText: 'Batal',
+        preConfirm: () => {
+            const enabled = document.getElementById('hol_enabled').checked;
+            const start   = document.getElementById('hol_start').value;
+            const end     = document.getElementById('hol_end').value;
+            const reason  = document.getElementById('hol_reason').value.trim();
+            if (enabled && (!start || !end || end < start)) {
+                Swal.showValidationMessage('Tanggal mulai dan selesai libur harus valid.');
+                return false;
+            }
+            return { enabled, start, end, reason };
+        }
+    }).then(res => {
+        if (res.isConfirmed) {
+            document.getElementById('hol_enabled_inp').value = res.value.enabled ? '1' : '0';
+            document.getElementById('hol_start_inp').value   = res.value.start;
+            document.getElementById('hol_end_inp').value     = res.value.end;
+            document.getElementById('hol_reason_inp').value  = res.value.reason;
+            document.getElementById('form-mode-libur').submit();
+        }
+    });
+}
 </script>
+
+<form id="form-perpanjang-batas" method="POST" class="hidden">
+    <input type="hidden" name="aksi" value="perpanjang_batas">
+    <input type="hidden" name="id_penjualan" id="ext_id_penjualan">
+    <input type="hidden" name="alasan_perpanjangan_kat" id="ext_alasan_kat">
+    <input type="hidden" name="alasan_perpanjangan_det" id="ext_alasan_det">
+</form>
+<form id="form-mode-libur" method="POST" class="hidden">
+    <input type="hidden" name="aksi" value="simpan_mode_libur">
+    <input type="hidden" name="holiday_enabled" id="hol_enabled_inp">
+    <input type="hidden" name="holiday_start" id="hol_start_inp">
+    <input type="hidden" name="holiday_end" id="hol_end_inp">
+    <input type="hidden" name="holiday_reason" id="hol_reason_inp">
+</form>
 <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
 <script src="../assets/js/html5-qrcode.min.js?v=20261122c"></script>
 <script src="../assets/js/zxing-wasm-reader.js?v=20261122c"></script>

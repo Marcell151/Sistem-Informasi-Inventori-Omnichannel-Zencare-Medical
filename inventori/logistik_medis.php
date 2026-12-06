@@ -17,12 +17,27 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && isset($_POST['action']) && 
     $idSn = intval($_POST['id_sn'] ?? 0);
     $catatanKarantina = trim($_POST['catatan'] ?? 'Unit Rusak / Klaim Garansi');
     if ($idSn > 0) {
-        $stmtCek = $pdo->prepare("SELECT serial_number FROM unit_serial WHERE id = ?");
+        $stmtCek = $pdo->prepare("
+            SELECT us.serial_number, us.status, p.created_at AS tgl_terjual
+            FROM unit_serial us
+            LEFT JOIN penjualan p ON p.id = us.id_penjualan
+            WHERE us.id = ?
+        ");
         $stmtCek->execute([$idSn]);
-        $snVal = $stmtCek->fetchColumn();
-        if ($snVal) {
-            $pdo->prepare("UPDATE unit_serial SET status = 'Retur/Rusak', catatan = ? WHERE id = ?")->execute([$catatanKarantina, $idSn]);
-            $_SESSION['flash_msg'] = "Unit Serial Number '$snVal' berhasil diisolasi ke status Retur/Rusak (Karantina).";
+        $snRow = $stmtCek->fetch(PDO::FETCH_ASSOC);
+        if ($snRow) {
+            $snVal = $snRow['serial_number'];
+            $sisaGaransiCek = !empty($snRow['tgl_terjual'])
+                ? (30 - floor((time() - strtotime($snRow['tgl_terjual'])) / 86400))
+                : 0;
+            if ($snRow['status'] !== 'Terjual') {
+                $_SESSION['flash_msg'] = "Unit '$snVal' bukan berstatus Terjual sehingga tidak dapat diproses retur garansi.";
+            } elseif (!empty($snRow['tgl_terjual']) && $sisaGaransiCek < 0) {
+                $_SESSION['flash_msg'] = "Klaim retur ditolak: masa garansi toko 30 hari untuk unit Serial Number '$snVal' sudah habis.";
+            } else {
+                $pdo->prepare("UPDATE unit_serial SET status = 'Retur/Rusak', catatan = ? WHERE id = ?")->execute([$catatanKarantina, $idSn]);
+                $_SESSION['flash_msg'] = "Unit Serial Number '$snVal' berhasil diisolasi ke status Retur/Rusak (Karantina).";
+            }
 
             $redirectUrl = "logistik_medis.php?tab=sn";
             if (!empty($_GET['page_sn'])) $redirectUrl .= "&page_sn=" . intval($_GET['page_sn']);
@@ -182,8 +197,9 @@ $paramsSN = [];
 if ($filterProduk) { $sqlSN .= " AND us.id_variasi = ?"; $paramsSN[] = $filterProduk; }
 if ($filterStatus) { $sqlSN .= " AND us.status = ?"; $paramsSN[] = $filterStatus; }
 if ($filterSN) { 
-    $sqlSN .= " AND (us.serial_number LIKE ? OR pi.nama_produk LIKE ? OR pv.nama_variasi LIKE ? OR pv.sku_variasi LIKE ?)"; 
+    $sqlSN .= " AND (us.serial_number LIKE ? OR pi.nama_produk LIKE ? OR pv.nama_variasi LIKE ? OR pv.sku_variasi LIKE ? OR pj.no_invoice LIKE ?)"; 
     $kw = "%$filterSN%";
+    $paramsSN[] = $kw; 
     $paramsSN[] = $kw; 
     $paramsSN[] = $kw; 
     $paramsSN[] = $kw; 
@@ -681,13 +697,17 @@ layoutHeader('Logistik Medis', 'Pemantauan status kedaluwarsa obat & pelacakan n
                                             <a href="../admin/pesanan_detail.php?id=<?= $s['no_invoice'] ?>" class="text-blue-600 hover:underline"><?= htmlspecialchars($s['no_invoice']) ?></a>
                                             <span class="text-[9px] font-sans px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 uppercase font-semibold"><?= htmlspecialchars($s['tipe_transaksi'] ?? 'POS') ?></span>
                                         </div>
-                                        <?php if (!empty($s['tgl_terjual'])): ?>
+                                        <?php
+                                        $garansiAktif = true;
+                                        if (!empty($s['tgl_terjual'])):
+                                            $tglBeli = strtotime($s['tgl_terjual']);
+                                            $sisaGaransi = 30 - floor((time() - $tglBeli) / 86400);
+                                            $garansiAktif = ($sisaGaransi >= 0);
+                                        ?>
                                             <div class="text-[10px] text-zcMut mt-0.5">
-                                                Terjual: <?= date('d M Y H:i', strtotime($s['tgl_terjual'])) ?>
+                                                Terjual: <?= date('d M Y H:i', $tglBeli) ?>
                                                 <?php
-                                                $tglBeli = strtotime($s['tgl_terjual']);
-                                                $sisaGaransi = 30 - floor((time() - $tglBeli) / 86400);
-                                                if ($sisaGaransi >= 0) {
+                                                if ($garansiAktif) {
                                                     echo '<span class="text-emerald-700 font-bold ml-1 px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200">&bull; Garansi Aktif (' . $sisaGaransi . ' hari lagi)</span>';
                                                 } else {
                                                     echo '<span class="text-slate-500 font-semibold ml-1 px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200">&bull; Garansi Habis</span>';
@@ -711,10 +731,16 @@ layoutHeader('Logistik Medis', 'Pemantauan status kedaluwarsa obat & pelacakan n
                                             <span>Stiker</span>
                                         </button>
                                         <?php if ($s['status'] === 'Terjual'): ?>
-                                        <button type="button" onclick="openKarantinaModal(<?= $s['id'] ?>, '<?= htmlspecialchars($s['serial_number']) ?>', '<?= htmlspecialchars(addslashes($s['nama_produk'])) ?>')" class="px-2 py-1.5 bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 rounded-lg text-[10px] font-bold transition flex items-center gap-1" title="Klaim retur / garansi alkes yang sudah dibeli pelanggan">
-                                            <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
-                                            <span>Retur Barang</span>
-                                        </button>
+                                            <?php if ($garansiAktif): ?>
+                                            <button type="button" onclick="openKarantinaModal(<?= $s['id'] ?>, '<?= htmlspecialchars($s['serial_number']) ?>', '<?= htmlspecialchars(addslashes($s['nama_produk'])) ?>')" class="px-2 py-1.5 bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 rounded-lg text-[10px] font-bold transition flex items-center gap-1 cursor-pointer" title="Klaim retur / garansi alkes yang sudah dibeli pelanggan">
+                                                <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+                                                <span>Retur Barang</span>
+                                            </button>
+                                            <?php else: ?>
+                                            <button type="button" disabled class="px-2.5 py-1.5 bg-slate-100 border border-slate-200 text-slate-400 rounded-lg text-[10px] font-semibold cursor-not-allowed flex items-center gap-1" title="Masa garansi toko 30 hari telah berakhir">
+                                                <span>Garansi Habis</span>
+                                            </button>
+                                            <?php endif; ?>
                                         <?php endif; ?>
                                     </div>
                                 </td>

@@ -9,6 +9,7 @@ require_once __DIR__ . '/../config/koneksi.php';
 require_once __DIR__ . '/../config/auth.php';
 require_once __DIR__ . '/../config/layout.php';
 require_once __DIR__ . '/../config/opname_helper.php';
+require_once __DIR__ . '/../config/sla_helper.php';
 
 requireRole(['superadmin', 'admin']);
 
@@ -90,12 +91,12 @@ $presets = [
         'tags'    => ['Data Asli Semhas', 'Skema 32 Kolom Aman', 'Cadangan Jaga-Jaga']
     ],
     'revisi_semhas' => [
-        'title'   => '8. Preset Revisi Semhas (Demo 24 Jam, Pengingat & Refund)',
+        'title'   => '8. Preset Revisi Semhas (24 Jam, Perpanjangan, Auto-Batal 48j & Refund)',
         'badge'   => 'SIDANG TERTUTUP',
         'color'   => 'violet',
-        'desc'    => 'Mempertahankan seluruh data demo saat ini PLUS 5 pesanan demo berbatas waktu otomatis (selalu segar sesuai jam saat ini): lewat 24 jam (Batal Terkunci & merah Lewat 24j), mendekati 24 jam (Sisa 2j 30m amber), masih bisa batal (Sisa 22j), pengajuan batal + rekening BCA siap disetujui Admin, dan batal Menunggu Transfer Refund siap diklik selesai!',
+        'desc'    => 'Mempertahankan seluruh data demo saat ini PLUS 7 pesanan demo SLA otomatis (selalu segar sesuai jam saat ini): lewat 24j (Batal Terkunci + siap klik Perpanjang +24j), sudah diperpanjang +24j beserta alasan, mendekati 24j (Sisa 2j 30m), masih bisa batal (Sisa 22j), pengajuan batal + rekening BCA, auto-batal >48j siap isi rekening refund, dan batal Menunggu Transfer Refund!',
         'path'    => $presetDir . '/demo_revisi_semhas.sql',
-        'tags'    => ['Lewat 24j (Terkunci)', 'Sisa 2j 30m (Mendesak)', 'Sisa 22j (Bisa Batal)', 'Minta Batal & Refund']
+        'tags'    => ['Lewat 24j & +24j Ext', 'Auto-Batal 48j', 'Mode Libur Ready', 'Minta Batal & Refund']
     ],
 ];
 
@@ -170,8 +171,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         ['WEB-DEMO-24J-LEWAT',   30 * 3600, null, null],
                         ['WEB-DEMO-24J-DEKAT',   21 * 3600 + 30 * 60, null, null],
                         ['WEB-DEMO-24J-BARU',    2 * 3600, null, null],
+                        ['WEB-DEMO-EXT-PACK',    32 * 3600, null, null],
                         ['WEB-DEMO-REQ-BATAL',   5 * 3600, 1 * 3600, null],
                         ['WEB-DEMO-REFUND-WAIT', 8 * 3600, 2 * 3600, 1 * 3600],
+                        ['WEB-DEMO-AUTO-48J',    50 * 3600, null, 2 * 3600],
                     ] as [$inv, $paidAgo, $reqAgo, $batalAgo]) {
                         $paidStr  = date('Y-m-d H:i:s', $nowTs - $paidAgo);
                         $crStr    = date('Y-m-d H:i:s', $nowTs - $paidAgo - 300);
@@ -179,6 +182,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         $batalStr = $batalAgo !== null ? date('Y-m-d H:i:s', $nowTs - $batalAgo) : null;
                         $updDemo->execute([$crStr, $paidStr, $paidStr, $reqStr, $batalStr, $inv]);
                     }
+                    // Pastikan 1 transaksi Alkes terjual (POS-20261121-1130) selalu Garansi Aktif (sisa 27 hari)
+                    $pdo->prepare("UPDATE penjualan SET created_at = ? WHERE no_invoice = 'POS-20261121-1130'")
+                        ->execute([date('Y-m-d H:i:s', $nowTs - 3 * 86400)]);
+                    zcSaveSlaPolicy([
+                        'holiday' => ['enabled' => false, 'start_date' => '', 'end_date' => '', 'reason' => '', 'updated_at' => ''],
+                        'extensions' => [
+                            'WEB-DEMO-EXT-PACK' => [
+                                'alasan' => 'Antrean pengemasan pesanan sedang padat',
+                                'oleh'   => 'Admin Toko',
+                                'waktu'  => date('Y-m-d H:i:s', $nowTs - 6 * 3600),
+                            ],
+                        ],
+                    ]);
+                } else {
+                    zcSaveSlaPolicy([
+                        'holiday' => ['enabled' => false, 'start_date' => '', 'end_date' => '', 'reason' => '', 'updated_at' => ''],
+                        'extensions' => [],
+                    ]);
                 }
                 cekSesiOpnameAktif($pdo, true);
                 header('Location: /inventory_zencare/demo/index.php?type=success&msg=' . urlencode("Database berhasil diganti ke: {$presets[$key]['title']}. Cadangan kondisi sebelumnya tersimpan di C:\\xampp\\backup_data."));
