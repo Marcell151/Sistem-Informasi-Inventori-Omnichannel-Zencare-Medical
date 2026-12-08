@@ -7,6 +7,7 @@ require_once __DIR__ . '/../config/config.php';
 require_once __DIR__ . '/../config/koneksi.php';
 require_once __DIR__ . '/../config/auth.php';
 require_once __DIR__ . '/../config/opname_helper.php';
+require_once __DIR__ . '/../config/notif_helper.php';
 
 requireRole(['superadmin', 'admin', 'kasir']);
 
@@ -647,6 +648,10 @@ foreach ($riwayatKasirHariIni as $rTrx) {
                 </div>
             </div>
             <div class="flex items-center gap-2 self-start sm:self-auto">
+                <?php
+                $posNotifs = zcGetStaffNotifications($pdo, $_SESSION['role'] ?? 'kasir');
+                echo zcRenderNotificationBell($posNotifs, 'pos_' . ($_SESSION['role'] ?? 'kasir'));
+                ?>
                 <button type="button" onclick="openRiwayatModal()"
                     class="text-xs font-bold bg-[#eef6fb] hover:bg-[#dbeafe] text-[#0f2d5a] border border-[#cde3f5] px-3.5 py-2 rounded transition flex items-center gap-1.5"
                     title="Buka riwayat transaksi kasir hari ini dan cetak ulang struk">

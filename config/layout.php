@@ -310,6 +310,7 @@ function layoutSidebar(string $activeMenu = 'dashboard')
   $roleLabel = match ($role) {
     'superadmin' => 'Superadmin',
     'admin' => 'Admin',
+    'kasir' => 'Kasir',
     default => 'Tamu'
   };
 
@@ -429,6 +430,7 @@ function layoutHeader(string $title, string $subtitle = '', bool $showBranchSele
   $roleLabel = match ($role) {
     'superadmin' => 'Superadmin',
     'admin' => 'Admin',
+    'kasir' => 'Kasir',
     default => 'Tamu'
   };
 
@@ -454,6 +456,12 @@ function layoutHeader(string $title, string $subtitle = '', bool $showBranchSele
         <svg class="w-3.5 h-3.5 text-[#1a75d2]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 9l9-6 9 6v11a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></svg>
         ' . htmlspecialchars($cabangNama) . '
       </div>';
+
+  if (isset($pdo) && in_array($role, ['superadmin', 'admin', 'kasir'], true)) {
+    require_once __DIR__ . '/notif_helper.php';
+    $staffNotifs = zcGetStaffNotifications($pdo, $role);
+    echo zcRenderNotificationBell($staffNotifs, 'staff_' . $role);
+  }
 
   echo '<div class="flex items-center gap-2.5 border border-zcBrd px-3 py-1.5 rounded-md bg-white">
           <div class="w-7 h-7 rounded-full bg-[#0f2d5a] text-white font-bold text-xs flex items-center justify-center">' . $initial . '</div>

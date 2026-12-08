@@ -442,27 +442,27 @@ if (!empty($orderIds)) {
                 </span>
             </div>
 
-            <!-- Filter Status Tabs (Scrollable on Mobile) -->
-            <div class="flex items-center gap-1.5 mb-6 text-xs border-b border-slate-200 pb-4 overflow-x-auto no-scrollbar whitespace-nowrap">
-                <a href="?status=semua" class="px-3.5 py-2 font-bold whitespace-nowrap transition border <?= $statusFilter === 'semua' ? 'bg-[#0f2d5a] text-white border-[#0f2d5a]' : 'bg-white text-slate-600 border-slate-200 hover:border-[#0f2d5a] hover:text-[#0f2d5a]' ?>">
+            <!-- Filter Status Tabs -->
+            <div class="flex flex-wrap items-center gap-1.5 mb-6 text-[11px] border-b border-slate-200 pb-4">
+                <a href="?status=semua" class="px-2.5 py-1.5 font-bold whitespace-nowrap transition border <?= $statusFilter === 'semua' ? 'bg-[#0f2d5a] text-white border-[#0f2d5a]' : 'bg-white text-slate-600 border-slate-200 hover:border-[#0f2d5a] hover:text-[#0f2d5a]' ?>">
                     Semua (<?= $totalCustomerOrders ?>)
                 </a>
-                <a href="?status=Menunggu+Pembayaran" class="px-3.5 py-2 font-bold whitespace-nowrap transition border <?= $statusFilter === 'Menunggu Pembayaran' ? 'bg-[#0f2d5a] text-white border-[#0f2d5a]' : 'bg-white text-slate-600 border-slate-200 hover:border-[#0f2d5a] hover:text-[#0f2d5a]' ?>">
+                <a href="?status=Menunggu+Pembayaran" class="px-2.5 py-1.5 font-bold whitespace-nowrap transition border <?= $statusFilter === 'Menunggu Pembayaran' ? 'bg-[#0f2d5a] text-white border-[#0f2d5a]' : 'bg-white text-slate-600 border-slate-200 hover:border-[#0f2d5a] hover:text-[#0f2d5a]' ?>">
                     Menunggu Bayar (<?= $statusCounts['Menunggu Pembayaran'] ?? 0 ?>)
                 </a>
-                <a href="?status=Diproses" class="px-3.5 py-2 font-bold whitespace-nowrap transition border <?= $statusFilter === 'Diproses' ? 'bg-[#0f2d5a] text-white border-[#0f2d5a]' : 'bg-white text-slate-600 border-slate-200 hover:border-[#0f2d5a] hover:text-[#0f2d5a]' ?>">
+                <a href="?status=Diproses" class="px-2.5 py-1.5 font-bold whitespace-nowrap transition border <?= $statusFilter === 'Diproses' ? 'bg-[#0f2d5a] text-white border-[#0f2d5a]' : 'bg-white text-slate-600 border-slate-200 hover:border-[#0f2d5a] hover:text-[#0f2d5a]' ?>">
                     Diproses (<?= $statusCounts['Diproses'] ?? 0 ?>)
                 </a>
-                <a href="?status=Dikirim" class="px-3.5 py-2 font-bold whitespace-nowrap transition border <?= $statusFilter === 'Dikirim' ? 'bg-[#0f2d5a] text-white border-[#0f2d5a]' : 'bg-white text-slate-600 border-slate-200 hover:border-[#0f2d5a] hover:text-[#0f2d5a]' ?>">
+                <a href="?status=Dikirim" class="px-2.5 py-1.5 font-bold whitespace-nowrap transition border <?= $statusFilter === 'Dikirim' ? 'bg-[#0f2d5a] text-white border-[#0f2d5a]' : 'bg-white text-slate-600 border-slate-200 hover:border-[#0f2d5a] hover:text-[#0f2d5a]' ?>">
                     Dikirim (<?= $statusCounts['Dikirim'] ?? 0 ?>)
                 </a>
-                <a href="?status=Siap+Diambil" class="px-3.5 py-2 font-bold whitespace-nowrap transition border <?= $statusFilter === 'Siap+Diambil' || $statusFilter === 'Siap Diambil' ? 'bg-[#0f2d5a] text-white border-[#0f2d5a]' : 'bg-white text-slate-600 border-slate-200 hover:border-[#0f2d5a] hover:text-[#0f2d5a]' ?>">
+                <a href="?status=Siap+Diambil" class="px-2.5 py-1.5 font-bold whitespace-nowrap transition border <?= $statusFilter === 'Siap+Diambil' || $statusFilter === 'Siap Diambil' ? 'bg-[#0f2d5a] text-white border-[#0f2d5a]' : 'bg-white text-slate-600 border-slate-200 hover:border-[#0f2d5a] hover:text-[#0f2d5a]' ?>">
                     Siap Diambil (<?= $statusCounts['Siap Diambil'] ?? 0 ?>)
                 </a>
-                <a href="?status=Selesai" class="px-3.5 py-2 font-bold whitespace-nowrap transition border <?= $statusFilter === 'Selesai' ? 'bg-[#0f2d5a] text-white border-[#0f2d5a]' : 'bg-white text-slate-600 border-slate-200 hover:border-[#0f2d5a] hover:text-[#0f2d5a]' ?>">
+                <a href="?status=Selesai" class="px-2.5 py-1.5 font-bold whitespace-nowrap transition border <?= $statusFilter === 'Selesai' ? 'bg-[#0f2d5a] text-white border-[#0f2d5a]' : 'bg-white text-slate-600 border-slate-200 hover:border-[#0f2d5a] hover:text-[#0f2d5a]' ?>">
                     Selesai (<?= $statusCounts['Selesai'] ?? 0 ?>)
                 </a>
-                <a href="?status=Dibatalkan" class="px-3.5 py-2 font-bold whitespace-nowrap transition border <?= $statusFilter === 'Dibatalkan' ? 'bg-[#0f2d5a] text-white border-[#0f2d5a]' : 'bg-white text-slate-600 border-slate-200 hover:border-[#0f2d5a] hover:text-[#0f2d5a]' ?>">
+                <a href="?status=Dibatalkan" class="px-2.5 py-1.5 font-bold whitespace-nowrap transition border <?= $statusFilter === 'Dibatalkan' ? 'bg-[#0f2d5a] text-white border-[#0f2d5a]' : 'bg-white text-slate-600 border-slate-200 hover:border-[#0f2d5a] hover:text-[#0f2d5a]' ?>">
                     Dibatalkan (<?= $statusCounts['Dibatalkan'] ?? 0 ?>)
                 </a>
             </div>
@@ -482,7 +482,7 @@ if (!empty($orderIds)) {
                         }
                         $items = $orderDetails[$ord['id']] ?? [];
                     ?>
-                    <div class="border border-slate-200 bg-white hover:border-[#1a75d2]/50 transition-colors">
+                    <div id="pesanan-<?= htmlspecialchars($ord['no_invoice']) ?>" class="scroll-mt-24 border border-slate-200 bg-white hover:border-[#1a75d2]/50 transition-colors">
                         
                         <!-- Order Header Row -->
                         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-4 py-3 bg-[#f8fafc] border-b border-slate-200 text-xs">
@@ -630,14 +630,20 @@ if (!empty($orderIds)) {
                             </div>
                             <?php endif; ?>
 
-                            <?php if ($status === 'Dibatalkan'): ?>
-                            <div class="mb-3 p-3 bg-rose-50/80 border border-rose-200 text-rose-900 text-[11px] flex items-start gap-2">
-                                <svg class="w-4 h-4 text-rose-600 shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>
+                            <?php if ($status === 'Dibatalkan'):
+                                $isAutoNeedRek = empty($ord['refund_rekening']) && !empty($ord['paid_at']) && stripos((string)($ord['dibatalkan_oleh'] ?? ''), 'Sistem (Batas Proses') !== false;
+                                $alasanBatalTampil = trim((string)($ord['alasan_batal'] ?: 'Pesanan dibatalkan.'));
+                                if ($isAutoNeedRek) {
+                                    $alasanBatalTampil = trim(str_replace('Silakan lengkapi rekening tujuan pengembalian dana (refund).', '', $alasanBatalTampil));
+                                }
+                            ?>
+                            <div class="mb-3 p-3 bg-rose-50/40 border border-rose-200/80 text-slate-700 text-[11px]">
                                 <div class="leading-snug w-full">
-                                    <span class="font-bold">Pesanan Dibatalkan:</span> <?= htmlspecialchars($ord['alasan_batal'] ?: 'Pesanan dibatalkan.') ?>
-                                    <span class="text-rose-600 block text-[10px] mt-0.5">Dibatalkan oleh: <strong><?= htmlspecialchars($ord['dibatalkan_oleh'] ?: 'Pelanggan/Sistem') ?></strong><?= !empty($ord['waktu_batal']) ? ' pada ' . date('d/m/Y H:i', strtotime($ord['waktu_batal'])) . ' WIB' : '' ?></span>
+                                    <span class="font-bold text-rose-800">Pesanan Dibatalkan:</span>
+                                    <span><?= htmlspecialchars($alasanBatalTampil) ?></span>
+                                    <span class="text-slate-500 block text-[10px] mt-0.5">Oleh <?= htmlspecialchars($ord['dibatalkan_oleh'] ?: 'Pelanggan/Sistem') ?><?= !empty($ord['waktu_batal']) ? ' &middot; ' . date('d/m/Y H:i', strtotime($ord['waktu_batal'])) . ' WIB' : '' ?></span>
                                     <?php if (!empty($ord['refund_rekening'])): ?>
-                                        <div class="mt-2 p-2 bg-white border border-rose-200 text-slate-700 text-[10.5px] flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
+                                        <div class="mt-2.5 pt-2.5 border-t border-rose-200/70 text-slate-700 text-[10.5px] flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
                                             <div>
                                                 <span class="font-bold text-[#0f2d5a]">Tujuan Refund:</span>
                                                 <span class="font-mono font-bold text-slate-900"><?= htmlspecialchars($ord['refund_bank']) ?> &mdash; <?= htmlspecialchars($ord['refund_rekening']) ?></span>
@@ -653,11 +659,11 @@ if (!empty($orderIds)) {
                                                 </span>
                                             <?php endif; ?>
                                         </div>
-                                    <?php elseif (!empty($ord['paid_at']) && stripos((string)($ord['dibatalkan_oleh'] ?? ''), 'Sistem (Batas Proses') !== false): ?>
-                                        <div class="mt-2 p-2.5 bg-white border border-amber-300 text-slate-700 text-[11px] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                                            <div>
-                                                <span class="font-bold text-amber-900">Pengembalian Dana (Refund) Tersedia:</span>
-                                                Pesanan sudah dibayar lunas (<strong>Rp <?= number_format((float)$ord['total_harga'], 0, ',', '.') ?></strong>) dan dibatalkan otomatis karena melewati batas proses toko. Silakan lengkapi rekening tujuan transfer.
+                                    <?php elseif ($isAutoNeedRek): ?>
+                                        <div class="mt-2.5 pt-2.5 border-t border-rose-200/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                            <div class="text-slate-700">
+                                                <span class="font-bold text-[#0f2d5a]">Pengembalian Dana (Rp <?= number_format((float)$ord['total_harga'], 0, ',', '.') ?>):</span>
+                                                Lengkapi rekening tujuan transfer refund.
                                             </div>
                                             <button type="button" onclick="bukaModalKlaimRefundAuto('<?= htmlspecialchars($ord['no_invoice'], ENT_QUOTES) ?>', <?= (float)$ord['total_harga'] ?>)" class="px-3 py-1.5 bg-[#0f2d5a] hover:bg-[#1a75d2] text-white text-[10px] font-extrabold uppercase tracking-wider transition shrink-0 self-start sm:self-center cursor-pointer">
                                                 Isi Rekening Refund
@@ -1175,5 +1181,22 @@ if (!empty($orderIds)) {
 </form>
 <script src="../assets/js/sweetalert2.all.min.js"></script>
 <script>if (typeof Swal === 'undefined') { document.write('<script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"><\/script>'); }</script>
+<script>
+(function() {
+    function highlightFocusedOrder() {
+        var h = window.location.hash;
+        if (!h || !h.startsWith('#pesanan-')) return;
+        var el = document.getElementById(decodeURIComponent(h.substring(1)));
+        if (!el) return;
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        el.classList.add('ring-2', 'ring-[#1a75d2]', 'ring-offset-1');
+        setTimeout(function() {
+            el.classList.remove('ring-2', 'ring-[#1a75d2]', 'ring-offset-1');
+        }, 3500);
+    }
+    document.addEventListener('DOMContentLoaded', highlightFocusedOrder);
+    window.addEventListener('hashchange', highlightFocusedOrder);
+})();
+</script>
 
 <?php require_once __DIR__ . '/footer.php'; ?>

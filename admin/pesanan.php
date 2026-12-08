@@ -631,6 +631,8 @@ foreach ($orders as $ordCheck) {
             <option value="Dibatalkan">Dibatalkan</option>
             <option value="minta_batal">Minta Batal</option>
             <option value="perlu_refund">Perlu Refund</option>
+            <option value="lewat_24j">Lewat 24 Jam</option>
+            <option value="auto_norek">Tunggu Rek. Refund</option>
         </select>
         <div class="bg-white border border-zcBrd p-1 rounded-xl flex flex-wrap shadow-sm inline-flex gap-0.5">
         <button id="tab-semua" onclick="filterType('semua', this)" class="tab-btn px-3.5 py-2 text-xs font-bold rounded-lg transition bg-slate-800 text-white shadow-md shadow-slate-800/20" data-target="semua">Semua</button>
@@ -699,8 +701,11 @@ foreach ($orders as $ordCheck) {
                         $selectCls = $isFinalStatus
                             ? 'h-8 w-[152px] text-[11px] border border-slate-200 rounded-lg px-2 bg-slate-50 text-slate-400 font-semibold cursor-not-allowed text-center'
                             : 'h-8 w-[152px] text-[11px] border border-zcBrd rounded-lg px-2 bg-white font-semibold text-slate-700 hover:border-zc focus:outline-none focus:ring-1 focus:ring-zc cursor-pointer transition text-center';
+                        $slaRowInfo = ($o['status_pesanan'] === 'Diproses') ? ($orderSlaMap[$o['id']] ?? null) : null;
+                        $isRowOverdue24 = ($slaRowInfo && empty($o['request_batal']) && in_array($slaRowInfo['phase'], ['overdue_24h', 'auto_cancel_due'], true));
+                        $isRowAutoNoRek = ($o['status_pesanan'] === 'Dibatalkan' && !empty($o['paid_at']) && empty($o['refund_rekening']) && stripos((string)($o['dibatalkan_oleh'] ?? ''), 'Sistem (Batas Proses') !== false);
                         ?>
-                        <tr class="order-row hover:bg-slate-50/60 transition cursor-pointer" data-tipe="<?= htmlspecialchars($o['tipe_transaksi']) ?>" data-status="<?= htmlspecialchars($o['status_pesanan']) ?>" data-req-batal="<?= !empty($o['request_batal']) ? '1' : '0' ?>" data-refund="<?= htmlspecialchars($o['status_refund'] ?? 'Tidak Ada') ?>" onclick="toggleDetail(<?= $o['id'] ?>)">
+                        <tr class="order-row hover:bg-slate-50/60 transition cursor-pointer" data-id="<?= $o['id'] ?>" data-invoice="<?= htmlspecialchars($o['no_invoice']) ?>" data-tipe="<?= htmlspecialchars($o['tipe_transaksi']) ?>" data-status="<?= htmlspecialchars($o['status_pesanan']) ?>" data-req-batal="<?= !empty($o['request_batal']) ? '1' : '0' ?>" data-refund="<?= htmlspecialchars($o['status_refund'] ?? 'Tidak Ada') ?>" data-overdue="<?= $isRowOverdue24 ? '1' : '0' ?>" data-auto-norek="<?= $isRowAutoNoRek ? '1' : '0' ?>" onclick="toggleDetail(<?= $o['id'] ?>)">
                             <td class="px-3 py-3.5 whitespace-nowrap">
                                 <div class="flex items-center gap-2">
                                     <svg id="icon-<?= $o['id'] ?>" class="w-4 h-4 text-zcMut transition-transform shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18l6-6-6-6"/></svg>
@@ -1261,6 +1266,10 @@ function applyOrderFilters() {
             matchStatus = (row.dataset.status === 'Diproses' && row.dataset.reqBatal === '1');
         } else if (currentStatusFilter === 'perlu_refund') {
             matchStatus = (row.dataset.status === 'Dibatalkan' && row.dataset.refund === 'Menunggu Transfer');
+        } else if (currentStatusFilter === 'lewat_24j') {
+            matchStatus = (row.dataset.overdue === '1');
+        } else if (currentStatusFilter === 'auto_norek') {
+            matchStatus = (row.dataset.autoNorek === '1');
         } else if (currentStatusFilter !== 'semua') {
             matchStatus = (row.dataset.status === currentStatusFilter);
         }
@@ -1289,7 +1298,7 @@ function filterType(type, btn) {
 
 function filterByStatus(statusVal) {
     currentStatusFilter = statusVal;
-    if (currentTypeFilter === 'diproses' && statusVal !== 'semua' && statusVal !== 'Diproses' && statusVal !== 'minta_batal') {
+    if (currentTypeFilter === 'diproses' && statusVal !== 'semua' && statusVal !== 'Diproses' && statusVal !== 'minta_batal' && statusVal !== 'lewat_24j') {
         currentTypeFilter = 'semua';
         setActiveTabBtn(document.getElementById('tab-semua'));
     }
@@ -1299,9 +1308,47 @@ function filterByStatus(statusVal) {
 document.addEventListener('DOMContentLoaded', function() {
     const params = new URLSearchParams(window.location.search);
     const f = params.get('filter');
+    const st = params.get('status');
+    const expand = params.get('expand');
+    const targetInv = params.get('invoice');
+
     if (f === 'diproses') {
         const btn = document.getElementById('tab-diproses');
         if (btn) filterType('diproses', btn);
+    } else if (f === 'ecommerce' || f === 'pos') {
+        const btn = document.querySelector(`.tab-btn[data-target="${f}"]`);
+        if (btn) filterType(f, btn);
+    }
+
+    if (st) {
+        const sel = document.getElementById('filter_status');
+        if (sel && Array.from(sel.options).some(opt => opt.value === st)) {
+            sel.value = st;
+            filterByStatus(st);
+        }
+    }
+
+    if (expand === '1' || targetInv) {
+        const visibleRows = Array.from(document.querySelectorAll('.order-row')).filter(r => r.style.display !== 'none');
+        let toExpand = [];
+        if (targetInv) {
+            toExpand = visibleRows.filter(r => r.dataset.invoice === targetInv);
+        } else if (visibleRows.length > 0) {
+            // Auto-expand semua jika <= 3 baris, atau baris pertama jika lebih dari 3 agar tetap rapi
+            toExpand = visibleRows.length <= 3 ? visibleRows : [visibleRows[0]];
+        }
+        toExpand.forEach((row, idx) => {
+            const id = row.dataset.id || (row.getAttribute('onclick').match(/\d+/) || [])[0];
+            if (!id) return;
+            const detailRow = document.getElementById('detail-' + id);
+            if (detailRow && detailRow.classList.contains('hidden')) {
+                toggleDetail(id);
+            }
+            if (idx === 0) {
+                row.classList.add('bg-sky-50/70');
+                setTimeout(() => row.scrollIntoView({ behavior: 'smooth', block: 'center' }), 80);
+            }
+        });
     }
 });
 

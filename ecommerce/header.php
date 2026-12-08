@@ -6,6 +6,7 @@ if (session_status() === PHP_SESSION_NONE) {
 require_once __DIR__ . '/../config/config.php';
 require_once __DIR__ . '/../config/koneksi.php';
 require_once __DIR__ . '/../config/sla_helper.php';
+require_once __DIR__ . '/../config/notif_helper.php';
 $storeHolidayBanner = zcGetHolidayInfo();
 
 // Initialize session variables if not exist
@@ -48,6 +49,7 @@ $megaCol4 = array_slice($megaAlkes, 0, 6);
 $isLoggedIn = isset($_SESSION['user_id']) && $_SESSION['role'] === 'pelanggan';
 $namaPelanggan = $isLoggedIn ? $_SESSION['nama_lengkap'] : '';
 $currentScript = basename($_SERVER['PHP_SELF']);
+$custNotifItems = $isLoggedIn ? zcGetCustomerNotifications($pdo, (int)$_SESSION['user_id']) : [];
 ?>
 <!DOCTYPE html>
 <html lang="id" class="scroll-smooth">
@@ -328,6 +330,10 @@ $currentScript = basename($_SERVER['PHP_SELF']);
                     <a href="profil.php" title="Riwayat Pesanan Saya" class="hidden min-[360px]:inline-flex relative p-1.5 hover:text-[#1a75d2] transition">
                         <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-3 7h3m-3 4h3m-6-4h.01M9 16h.01"/></svg>
                     </a>
+
+                    <?php if ($isLoggedIn): ?>
+                        <?= zcRenderNotificationBell($custNotifItems, 'customer') ?>
+                    <?php endif; ?>
 
                     <!-- Cart Bag Icon -->
                     <button type="button" onclick="toggleCart()" title="Keranjang Belanja" class="relative p-1.5 hover:text-[#1a75d2] transition cursor-pointer">
